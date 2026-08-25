@@ -54,7 +54,7 @@ class DownloadJob:
     audio_format: str | None = None
     is_playlist: bool = False
     status: JobStatus = JobStatus.QUEUED
-    progress: float = 0.0
+    progress: float | None = 0.0
     message: str | None = None
     result_path: str | None = None
     result_name: str | None = None
@@ -124,16 +124,60 @@ class JobRepository:
             ).fetchall()
         return [self._from_row(row) for row in rows]
 
+    def reserve_next(self) -> DownloadJob | None:
+        """Atomically reserve the oldest queued job for the sequential worker."""
+
+        with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT id FROM download_jobs
+                WHERE status = ?
+                ORDER BY created_at, rowid
+                LIMIT 1
+                """,
+                (JobStatus.QUEUED.value,),
+            ).fetchone()
+            if row is None:
+                return None
+
+            started_at = utc_now()
+            cursor = connection.execute(
+                """
+                UPDATE download_jobs
+                SET status = ?, started_at = ?, message = ?
+                WHERE id = ? AND status = ?
+                """,
+                (
+                    JobStatus.PREPARING.value,
+                    started_at.isoformat(),
+                    "Preparando",
+                    row["id"],
+                    JobStatus.QUEUED.value,
+                ),
+            )
+            if cursor.rowcount != 1:
+                return None
+            reserved = connection.execute(
+                "SELECT * FROM download_jobs WHERE id = ?", (row["id"],)
+            ).fetchone()
+            if reserved is None:  # pragma: no cover - guarded by the transaction
+                raise KeyError(str(row["id"]))
+            return self._from_row(reserved)
+
     def update(self, job_id: str, **changes: Any) -> DownloadJob:
         job = self._require(job_id)
         unknown = changes.keys() - self._UPDATABLE_FIELDS
         if unknown:
             raise ValueError(f"Fields cannot be updated: {', '.join(sorted(unknown))}")
         if "progress" in changes:
-            progress = float(changes["progress"])
-            if not 0 <= progress <= 100:
-                raise ValueError("progress must be between 0 and 100")
-            changes["progress"] = progress
+            if changes["progress"] is None:
+                changes["progress"] = None
+            else:
+                progress = float(changes["progress"])
+                if not 0 <= progress <= 100:
+                    raise ValueError("progress must be between 0 and 100")
+                changes["progress"] = progress
         updated = replace(job, **changes)
         self._persist(updated)
         return updated
@@ -218,7 +262,7 @@ class JobRepository:
             audio_format=row["audio_format"],
             is_playlist=bool(row["is_playlist"]),
             status=JobStatus(row["status"]),
-            progress=float(row["progress"]),
+            progress=float(row["progress"]) if row["progress"] is not None else None,
             message=row["message"],
             result_path=row["result_path"],
             result_name=row["result_name"],

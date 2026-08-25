@@ -16,6 +16,7 @@ from app.analyzer import (
     UnsupportedURLError,
     YtDlpAnalyzer,
     normalize_analysis,
+    safe_youtube_dl,
 )
 from app.api import get_analyzer, router
 from app.security import BlockedDestinationError, DestinationResolutionError, InvalidURLError
@@ -36,14 +37,39 @@ def client(fake_analyzer: Mock) -> TestClient:
 
 def test_normalizes_individual_content() -> None:
     result = normalize_analysis(
-        {"title": "Clip", "thumbnail": "https://img/x", "duration": 12, "uploader": "Author"}
+        {
+            "id": "clip-1",
+            "title": "Clip",
+            "thumbnail": "https://img/x",
+            "duration": 12,
+            "uploader": "Author",
+            "formats": [
+                {"format_id": "hidden", "height": 1080, "vcodec": "avc1"},
+                {"format_id": "also-hidden", "height": 720, "vcodec": "avc1"},
+            ],
+        }
     )
     assert result == {
         "type": "video",
+        "id": "clip-1",
         "title": "Clip",
         "thumbnail": "https://img/x",
         "duration": 12,
         "author": "Author",
+        "video_options": ["best", "1080", "720"],
+    }
+
+
+def test_normalizes_partial_individual_content() -> None:
+    result = normalize_analysis({"id": "clip-2", "title": "Partial"})
+    assert result == {
+        "type": "video",
+        "id": "clip-2",
+        "title": "Partial",
+        "thumbnail": None,
+        "duration": None,
+        "author": None,
+        "video_options": ["best"],
     }
 
 
@@ -51,14 +77,48 @@ def test_normalizes_playlist_and_skips_invalid_entries() -> None:
     result = normalize_analysis(
         {
             "_type": "playlist",
+            "id": "playlist-1",
             "title": "List",
-            "entries": iter([{"title": "One", "channel": "Channel"}, None]),
+            "entries": iter([{"id": "entry-1", "title": "One", "channel": "Channel"}, None]),
         }
     )
     assert result == {
         "type": "playlist",
+        "id": "playlist-1",
         "title": "List",
-        "items": [{"title": "One", "thumbnail": None, "duration": None, "author": "Channel"}],
+        "items": [
+            {
+                "id": "entry-1",
+                "title": "One",
+                "thumbnail": None,
+                "duration": None,
+                "author": "Channel",
+            }
+        ],
+    }
+
+
+def test_normalizes_minimal_playlist_without_raw_extractor_data() -> None:
+    result = normalize_analysis(
+        {
+            "_type": "playlist",
+            "id": "list-id",
+            "entries": [{"id": "item-id", "url": "secret extractor URL", "format_id": "42"}],
+        }
+    )
+    assert result == {
+        "type": "playlist",
+        "id": "list-id",
+        "title": None,
+        "items": [
+            {
+                "id": "item-id",
+                "title": None,
+                "thumbnail": None,
+                "duration": None,
+                "author": None,
+            }
+        ],
     }
 
 
@@ -78,6 +138,21 @@ def test_wrapper_uses_fixed_safe_options_and_never_downloads(
     assert options["extract_flat"] == "in_playlist"
     assert options["proxy"] == ""
     ydl.extract_info.assert_called_once_with("https://public.example/video", download=False)
+
+
+def test_safe_youtube_dl_cannot_inherit_or_enable_a_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ydl = Mock()
+    ydl.__enter__ = Mock(return_value=ydl)
+    ydl.__exit__ = Mock(return_value=False)
+    factory = Mock(return_value=ydl)
+    monkeypatch.setattr(analyzer_module, "_SafeYoutubeDL", factory)
+
+    with safe_youtube_dl({"proxy": "http://untrusted-proxy.invalid"}) as guarded:
+        assert guarded is ydl
+
+    assert factory.call_args.args[0]["proxy"] == ""
 
 
 @pytest.mark.parametrize(

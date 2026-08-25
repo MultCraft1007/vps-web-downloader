@@ -12,6 +12,7 @@ from typing import Any, Literal, TypedDict
 from yt_dlp import YoutubeDL  # type: ignore[import-untyped]
 from yt_dlp.utils import DownloadError  # type: ignore[import-untyped]
 
+from app.media import VideoQuality, available_video_options
 from app.security import URLSecurityError, guarded_getaddrinfo
 
 logger = logging.getLogger(__name__)
@@ -35,13 +36,16 @@ class InternalAnalysisError(AnalysisError):
 
 class VideoResult(TypedDict):
     type: Literal["video"]
+    id: str | None
     title: str | None
     thumbnail: str | None
     duration: int | float | None
     author: str | None
+    video_options: list[VideoQuality]
 
 
 class PlaylistItem(TypedDict):
+    id: str | None
     title: str | None
     thumbnail: str | None
     duration: int | float | None
@@ -50,6 +54,7 @@ class PlaylistItem(TypedDict):
 
 class PlaylistResult(TypedDict):
     type: Literal["playlist"]
+    id: str | None
     title: str | None
     items: list[PlaylistItem]
 
@@ -109,6 +114,20 @@ class _SafeYoutubeDL(YoutubeDL):  # type: ignore[misc]
         return super().build_request_director(urllib_handlers, preferences)
 
 
+@contextmanager
+def safe_youtube_dl(options: Mapping[str, Any]) -> Iterator[YoutubeDL]:
+    """Create a network-guarded yt-dlp instance from backend-owned options.
+
+    Callers must construct ``options`` from domain choices, never request data.
+    Proxy inheritance stays disabled even if a caller accidentally omits it.
+    """
+
+    controlled_options = dict(options)
+    controlled_options["proxy"] = ""
+    with _guard_transport_dns(), _SafeYoutubeDL(controlled_options) as ydl:
+        yield ydl
+
+
 def _author(info: Mapping[str, Any]) -> str | None:
     for key in ("uploader", "channel", "creator"):
         value = info.get(key)
@@ -136,6 +155,7 @@ def _duration(info: Mapping[str, Any]) -> int | float | None:
 
 def _playlist_item(info: Mapping[str, Any]) -> PlaylistItem:
     return {
+        "id": info.get("id") if isinstance(info.get("id"), str) else None,
         "title": info.get("title") if isinstance(info.get("title"), str) else None,
         "thumbnail": _thumbnail(info),
         "duration": _duration(info),
@@ -159,15 +179,18 @@ def normalize_analysis(info: Mapping[str, Any]) -> AnalysisResult:
     if is_playlist:
         return {
             "type": "playlist",
+            "id": info.get("id") if isinstance(info.get("id"), str) else None,
             "title": info.get("title") if isinstance(info.get("title"), str) else None,
             "items": [_playlist_item(entry) for entry in _entries(entry_value)],
         }
     return {
         "type": "video",
+        "id": info.get("id") if isinstance(info.get("id"), str) else None,
         "title": info.get("title") if isinstance(info.get("title"), str) else None,
         "thumbnail": _thumbnail(info),
         "duration": _duration(info),
         "author": _author(info),
+        "video_options": available_video_options(info),
     }
 
 
@@ -186,7 +209,7 @@ class YtDlpAnalyzer:
 
     def analyze(self, url: str) -> AnalysisResult:
         try:
-            with _guard_transport_dns(), _SafeYoutubeDL(dict(self._OPTIONS)) as ydl:
+            with safe_youtube_dl(self._OPTIONS) as ydl:
                 info = ydl.extract_info(url, download=False)
             if not isinstance(info, Mapping):
                 raise InternalAnalysisError("yt-dlp returned invalid metadata")

@@ -29,6 +29,46 @@ def test_database_initialization_is_idempotent_and_persistent(tmp_path: Path) ->
     assert JobRepository(restarted).get(created.id) == created
 
 
+def test_database_upgrades_legacy_not_null_progress_without_data_loss(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.sqlite3"
+    database = Database(path)
+    with database.connect() as connection:
+        connection.executescript(
+            """
+            CREATE TABLE download_jobs (
+                id TEXT PRIMARY KEY, source_url TEXT NOT NULL, media_type TEXT, quality TEXT,
+                audio_format TEXT, is_playlist INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, message TEXT,
+                result_path TEXT, result_name TEXT, error TEXT, created_at TEXT NOT NULL,
+                started_at TEXT, finished_at TEXT, expires_at TEXT
+            );
+            CREATE INDEX idx_download_jobs_status ON download_jobs(status);
+            INSERT INTO download_jobs (
+                id, source_url, is_playlist, status, progress, created_at
+            ) VALUES (
+                'legacy-id', 'https://example.com/legacy', 0, 'queued', 25,
+                '2024-01-01T00:00:00+00:00'
+            );
+            """
+        )
+
+    database.initialize()
+    database.initialize()
+
+    repository = JobRepository(database)
+    migrated = repository.get("legacy-id")
+    assert migrated is not None
+    assert migrated.progress == 25
+    assert repository.update("legacy-id", progress=None).progress is None
+    with database.connect() as connection:
+        progress_column = next(
+            row
+            for row in connection.execute("PRAGMA table_info(download_jobs)")
+            if row[1] == "progress"
+        )
+    assert progress_column[3] == 0
+
+
 def test_job_create_and_retrieve_uses_unpredictable_uuid(repository: JobRepository) -> None:
     first = repository.create("https://example.com/one")
     second = repository.create("https://example.com/two", is_playlist=True)
@@ -92,3 +132,12 @@ def test_progress_must_be_in_range(repository: JobRepository, progress: float) -
 
     with pytest.raises(ValueError, match="between 0 and 100"):
         repository.update(job.id, progress=progress)
+
+
+def test_progress_can_be_unknown(repository: JobRepository) -> None:
+    job = repository.create("https://example.com/video")
+
+    updated = repository.update(job.id, progress=None)
+
+    assert updated.progress is None
+    assert repository.get(job.id) == updated
