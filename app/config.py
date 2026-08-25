@@ -46,6 +46,8 @@ class Settings:
     worker_enabled: bool = True
     worker_poll_interval: float = 1.0
     ffmpeg_location: Path | None = None
+    job_ttl_minutes: float = 60.0
+    cleanup_interval: float = 60.0
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -66,6 +68,8 @@ class Settings:
             worker_enabled=_parse_bool("VWD_WORKER_ENABLED", True),
             worker_poll_interval=_parse_positive_float("VWD_WORKER_POLL_INTERVAL", 1.0),
             ffmpeg_location=ffmpeg_location,
+            job_ttl_minutes=_parse_positive_float("VWD_JOB_TTL_MINUTES", 60.0),
+            cleanup_interval=_parse_positive_float("VWD_CLEANUP_INTERVAL_SECONDS", 60.0),
         )
 
     def ensure_data_dir(self) -> None:

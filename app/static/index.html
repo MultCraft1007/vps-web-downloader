@@ -3,18 +3,78 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101714">
+    <meta name="description" content="Analise e processe mídia com segurança na sua VPS.">
     <title>VPS Web Downloader</title>
-    <style>
-      :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-      body { display: grid; min-height: 100vh; margin: 0; place-items: center; }
-      main { max-width: 38rem; padding: 2rem; text-align: center; }
-      p { line-height: 1.6; }
-    </style>
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="/static/app.js" defer></script>
   </head>
   <body>
-    <main>
-      <h1>VPS Web Downloader</h1>
-      <p>A fundação está pronta. A análise segura de URLs estará disponível nesta página.</p>
+    <div class="signal-grid" aria-hidden="true"></div>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="VPS Web Downloader — início">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>VPS <b>Web Downloader</b></span>
+      </a>
+      <div class="system-state"><span class="pulse"></span> Motor disponível</div>
+    </header>
+
+    <main class="shell">
+      <section class="hero" aria-labelledby="page-title">
+        <p class="eyebrow">PAINEL DE TRANSFERÊNCIA · 01</p>
+        <h1 id="page-title">Da web para<br><em>o seu arquivo.</em></h1>
+        <p class="intro">Cole uma URL. A VPS cuida da análise, da fila e do processamento — você acompanha tudo por aqui.</p>
+        <form id="analyze-form" class="analyze-form" novalidate>
+          <label for="media-url">URL da mídia</label>
+          <div class="input-rack">
+            <span class="protocol" aria-hidden="true">URL</span>
+            <input id="media-url" name="url" type="url" inputmode="url" autocomplete="url" placeholder="https://exemplo.com/video" required aria-describedby="form-error">
+            <button id="analyze-button" class="button primary" type="submit"><span class="button-label">Analisar</span><span class="arrow" aria-hidden="true">↗</span></button>
+          </div>
+          <p id="form-error" class="inline-error" role="alert" hidden></p>
+        </form>
+      </section>
+
+      <aside class="telemetry" aria-label="Como funciona">
+        <p class="eyebrow">ROTA DO ARQUIVO</p>
+        <ol>
+          <li class="active"><span>01</span><div><b>Análise</b><small>Leitura segura de metadados</small></div></li>
+          <li><span>02</span><div><b>Configuração</b><small>Vídeo ou áudio</small></div></li>
+          <li><span>03</span><div><b>Processamento</b><small>Fila sequencial da VPS</small></div></li>
+          <li><span>04</span><div><b>Entrega</b><small>Download direto no navegador</small></div></li>
+        </ol>
+      </aside>
+
+      <section id="workspace" class="workspace" aria-live="polite" hidden>
+        <div id="analysis-loading" class="loading-panel" hidden>
+          <div class="scanner" aria-hidden="true"><span></span></div>
+          <div><p class="eyebrow">ANALISANDO ORIGEM</p><h2>Consultando metadados…</h2><p>Isso não inicia o download.</p></div>
+        </div>
+        <div id="analysis-result" hidden>
+          <div class="section-heading">
+            <div><p id="result-kicker" class="eyebrow">CONTEÚDO DETECTADO</p><h2 id="result-title">Mídia</h2><p id="result-meta" class="muted"></p></div>
+            <button id="new-analysis" class="button ghost" type="button">Analisar outra URL</button>
+          </div>
+          <div id="single-result"></div>
+          <div id="playlist-result"></div>
+        </div>
+        <section id="job-panel" class="job-panel" aria-labelledby="job-title" hidden>
+          <div class="job-orbit" aria-hidden="true"><span></span></div>
+          <div class="job-copy">
+            <p class="eyebrow">JOB <span id="job-short-id">—</span></p>
+            <h2 id="job-title">Na fila</h2>
+            <p id="job-message" class="muted">Aguardando o motor de processamento.</p>
+            <div class="progress-track" role="progressbar" aria-label="Progresso do job" aria-valuemin="0" aria-valuemax="100" aria-valuetext="Progresso indisponível"><span id="progress-bar"></span></div>
+            <p id="job-summary" class="job-summary" hidden></p>
+            <p id="job-expiry" class="job-expiry" hidden></p>
+          </div>
+          <div class="job-actions">
+            <a id="download-link" class="button primary" href="#" hidden>Baixar arquivo <span aria-hidden="true">↓</span></a>
+            <button id="dismiss-job" class="button ghost" type="button" hidden>Concluir</button>
+          </div>
+        </section>
+      </section>
     </main>
+    <footer><span>PROCESSAMENTO LOCAL NA VPS</span><span>SEM HISTÓRICO PERMANENTE</span></footer>
   </body>
 </html>

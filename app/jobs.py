@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
@@ -63,6 +63,10 @@ class DownloadJob:
     started_at: datetime | None = None
     finished_at: datetime | None = None
     expires_at: datetime | None = None
+    playlist_total: int | None = None
+    playlist_completed: int = 0
+    playlist_failed: int = 0
+    playlist_failure_summary: str | None = None
 
 
 class JobRepository:
@@ -75,8 +79,16 @@ class JobRepository:
         "status",
     }
 
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self,
+        database: Database,
+        *,
+        ready_ttl: timedelta = timedelta(minutes=60),
+    ) -> None:
+        if ready_ttl.total_seconds() <= 0:
+            raise ValueError("ready_ttl must be positive")
         self.database = database
+        self.ready_ttl = ready_ttl
 
     def create(
         self,
@@ -102,8 +114,10 @@ class JobRepository:
                 INSERT INTO download_jobs (
                     id, source_url, media_type, quality, audio_format, is_playlist,
                     status, progress, message, result_path, result_name, error,
-                    created_at, started_at, finished_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, started_at, finished_at, expires_at,
+                    playlist_total, playlist_completed, playlist_failed,
+                    playlist_failure_summary
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._to_values(job),
             )
@@ -121,6 +135,27 @@ class JobRepository:
             rows = connection.execute(
                 "SELECT * FROM download_jobs WHERE status = ? ORDER BY created_at, id",
                 (status.value,),
+            ).fetchall()
+        return [self._from_row(row) for row in rows]
+
+    def list_all(self) -> list[DownloadJob]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM download_jobs ORDER BY created_at, rowid"
+            ).fetchall()
+        return [self._from_row(row) for row in rows]
+
+    def list_ready_for_cleanup(self, now: datetime) -> list[DownloadJob]:
+        """Return READY records whose configured expiry has elapsed."""
+
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM download_jobs
+                WHERE status = ? AND expires_at IS NOT NULL AND expires_at <= ?
+                ORDER BY expires_at, rowid
+                """,
+                (JobStatus.READY.value, now.isoformat()),
             ).fetchall()
         return [self._from_row(row) for row in rows]
 
@@ -178,7 +213,14 @@ class JobRepository:
                 if not 0 <= progress <= 100:
                     raise ValueError("progress must be between 0 and 100")
                 changes["progress"] = progress
+        for name in ("playlist_total", "playlist_completed", "playlist_failed"):
+            if name not in changes or changes[name] is None and name == "playlist_total":
+                continue
+            value = changes[name]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
         updated = replace(job, **changes)
+        self._validate_playlist_summary(updated)
         self._persist(updated)
         return updated
 
@@ -198,6 +240,8 @@ class JobRepository:
             changes["started_at"] = now
         if target in {JobStatus.READY, JobStatus.ERROR}:
             changes["finished_at"] = now
+        if target is JobStatus.READY:
+            changes["expires_at"] = now + self.ready_ttl
         if message is not None:
             changes["message"] = message
         if error is not None:
@@ -205,6 +249,46 @@ class JobRepository:
         updated = replace(job, **changes)
         self._persist(updated)
         return updated
+
+    def requeue_interrupted(self) -> list[DownloadJob]:
+        """Atomically return crash-interrupted jobs to the persistent FIFO queue."""
+
+        interrupted = (
+            JobStatus.PREPARING.value,
+            JobStatus.DOWNLOADING.value,
+            JobStatus.PROCESSING.value,
+        )
+        with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT * FROM download_jobs
+                WHERE status IN (?, ?, ?)
+                ORDER BY created_at, rowid
+                """,
+                interrupted,
+            ).fetchall()
+            ids = [str(row["id"]) for row in rows]
+            if ids:
+                placeholders = ", ".join("?" for _ in ids)
+                connection.execute(
+                    f"""
+                    UPDATE download_jobs
+                    SET status = ?, progress = 0, message = NULL, result_path = NULL,
+                        result_name = NULL, error = NULL, started_at = NULL,
+                        finished_at = NULL, expires_at = NULL
+                    WHERE id IN ({placeholders})
+                    """,  # noqa: S608 - placeholders are generated, never user input
+                    (JobStatus.QUEUED.value, *ids),
+                )
+                recovered_rows = connection.execute(
+                    f"SELECT * FROM download_jobs WHERE id IN ({placeholders}) "  # noqa: S608
+                    "ORDER BY created_at, rowid",
+                    ids,
+                ).fetchall()
+            else:
+                recovered_rows = []
+        return [self._from_row(row) for row in recovered_rows]
 
     def _require(self, job_id: str) -> DownloadJob:
         job = self.get(job_id)
@@ -220,7 +304,9 @@ class JobRepository:
                     source_url = ?, media_type = ?, quality = ?, audio_format = ?,
                     is_playlist = ?, status = ?, progress = ?, message = ?,
                     result_path = ?, result_name = ?, error = ?, created_at = ?,
-                    started_at = ?, finished_at = ?, expires_at = ?
+                    started_at = ?, finished_at = ?, expires_at = ?,
+                    playlist_total = ?, playlist_completed = ?, playlist_failed = ?,
+                    playlist_failure_summary = ?
                 WHERE id = ?
                 """,
                 self._to_values(job)[1:] + (job.id,),
@@ -247,7 +333,19 @@ class JobRepository:
             job.started_at.isoformat() if job.started_at else None,
             job.finished_at.isoformat() if job.finished_at else None,
             job.expires_at.isoformat() if job.expires_at else None,
+            job.playlist_total,
+            job.playlist_completed,
+            job.playlist_failed,
+            job.playlist_failure_summary,
         )
+
+    @staticmethod
+    def _validate_playlist_summary(job: DownloadJob) -> None:
+        if (
+            job.playlist_total is not None
+            and job.playlist_completed + job.playlist_failed > job.playlist_total
+        ):
+            raise ValueError("playlist item counts cannot exceed playlist_total")
 
     @staticmethod
     def _from_row(row: Any) -> DownloadJob:
@@ -271,4 +369,10 @@ class JobRepository:
             started_at=parse_datetime(row["started_at"]),
             finished_at=parse_datetime(row["finished_at"]),
             expires_at=parse_datetime(row["expires_at"]),
+            playlist_total=(
+                int(row["playlist_total"]) if row["playlist_total"] is not None else None
+            ),
+            playlist_completed=int(row["playlist_completed"]),
+            playlist_failed=int(row["playlist_failed"]),
+            playlist_failure_summary=row["playlist_failure_summary"],
         )
