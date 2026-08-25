@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from app.jobs import JobRepository, JobStatus
-from app.storage import JobStorage
+from app.storage import JobStorage, StoragePathError
+
+logger = logging.getLogger(__name__)
 
 _INTERMEDIATE = {
     JobStatus.PREPARING,
@@ -56,40 +59,70 @@ class CleanupService:
         removed_parts = 0
 
         for job in self.repository.list_ready_for_cleanup(current):
-            removed_directories += int(self.storage.remove(job.id))
-            self.repository.transition(job.id, JobStatus.EXPIRED, message="Expirado")
+            try:
+                removed_directories += int(self.storage.remove(job.id))
+            except (OSError, StoragePathError):
+                logger.exception("Could not remove expired storage for job %s", job.id)
+                continue
+            try:
+                self.repository.transition(job.id, JobStatus.EXPIRED, message="Expirado")
+            except Exception:
+                # The directory is already gone. A later idempotent pass can
+                # retry the state transition without touching another target.
+                logger.exception("Could not persist expiry for job %s", job.id)
+                continue
             expired_jobs += 1
 
         # A prior interrupted cleanup may have committed EXPIRED before its
         # directory disappeared. Retrying is safe and finishes that operation.
         for job in jobs.values():
             if job.status is JobStatus.EXPIRED:
-                removed_directories += int(self.storage.remove(job.id))
+                try:
+                    removed_directories += int(self.storage.remove(job.id))
+                except (OSError, StoragePathError):
+                    logger.exception("Could not remove storage for expired job %s", job.id)
 
         terminal = {JobStatus.READY, JobStatus.ERROR, JobStatus.EXPIRED}
         for job in jobs.values():
             if job.status not in terminal:
                 continue
             directory = self.storage.job_dir(job.id)
-            if not directory.is_dir() or directory.is_symlink():
-                continue
-            for candidate in directory.rglob("*"):
-                if (
-                    candidate.is_file()
-                    and not candidate.is_symlink()
-                    and candidate.suffix.casefold() in _PART_SUFFIXES
-                ):
-                    candidate.unlink()
-                    removed_parts += 1
+            try:
+                if not directory.is_dir() or directory.is_symlink():
+                    continue
+                for candidate in directory.rglob("*"):
+                    try:
+                        is_abandoned = (
+                            candidate.is_file()
+                            and not candidate.is_symlink()
+                            and candidate.suffix.casefold() in _PART_SUFFIXES
+                        )
+                        if is_abandoned:
+                            candidate.unlink()
+                    except OSError:
+                        logger.exception("Could not remove abandoned partial file")
+                    else:
+                        if is_abandoned:
+                            removed_parts += 1
+            except OSError:
+                logger.exception("Could not inspect partial files for job %s", job.id)
 
         cutoff = current - self.orphan_grace
         removed_orphans = 0
-        for job_id, directory in tuple(self.storage.iter_job_dirs()):
+        try:
+            orphan_directories = tuple(self.storage.iter_job_dirs())
+        except (OSError, StoragePathError):
+            logger.exception("Could not enumerate orphan storage")
+            orphan_directories = ()
+        for job_id, directory in orphan_directories:
             if job_id in jobs:
                 continue
-            modified = datetime.fromtimestamp(directory.stat().st_mtime, UTC)
-            if modified <= cutoff:
-                removed_orphans += int(self.storage.remove(job_id))
+            try:
+                modified = datetime.fromtimestamp(directory.stat().st_mtime, UTC)
+                if modified <= cutoff and self.storage.remove(job_id):
+                    removed_orphans += 1
+            except (OSError, StoragePathError):
+                logger.exception("Could not inspect or remove orphan storage %s", job_id)
 
         return CleanupReport(
             expired_jobs=expired_jobs,

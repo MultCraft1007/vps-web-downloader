@@ -11,7 +11,7 @@ from yt_dlp.utils import DownloadError
 
 import app.downloader as downloader_module
 from app.database import Database
-from app.downloader import DownloadPipeline
+from app.downloader import DownloadPipeline, DownloadPipelineError
 from app.jobs import DownloadJob, JobRepository, JobStatus
 from app.worker import SequentialWorker
 
@@ -88,6 +88,24 @@ def test_video_playlist_creates_valid_safe_zip_with_deterministic_duplicates(
     ]
     captured = install_playlist_fake(monkeypatch, entries)
     job = playlist_job(repository)
+    original_update = repository.update
+    second_item_states: list[JobStatus] = []
+    second_item_progress: list[float] = []
+
+    def observing_update(job_id: str, **changes: Any) -> DownloadJob:
+        if changes.get("message") in {
+            "Baixando item 2 de 2",
+            "Processando item 2 de 2",
+        }:
+            current = repository.get(job_id)
+            assert current is not None
+            second_item_states.append(current.status)
+            progress = changes.get("progress")
+            if isinstance(progress, float):
+                second_item_progress.append(progress)
+        return original_update(job_id, **changes)
+
+    monkeypatch.setattr(repository, "update", observing_update)
 
     result = DownloadPipeline(repository, tmp_path).process(job)
 
@@ -102,6 +120,8 @@ def test_video_playlist_creates_valid_safe_zip_with_deterministic_duplicates(
     assert captured[0]["noplaylist"] is False
     assert all(options["noplaylist"] is True for options in captured[1:])
     assert all(options["format"].startswith("bestvideo") for options in captured[1:])
+    assert second_item_states and set(second_item_states) == {JobStatus.DOWNLOADING}
+    assert 75.0 in second_item_progress
 
 
 def test_audio_playlist_partial_success_is_ready_with_summary(
@@ -174,3 +194,23 @@ def test_zero_success_playlist_becomes_error_and_worker_continues(
 
     assert worker.run_once() is True
     assert repository.get(second.id).status is JobStatus.READY  # type: ignore[union-attr]
+
+
+def test_invalid_archive_is_removed_and_intermediates_are_preserved(
+    tmp_path: Path,
+    repository: JobRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_playlist_fake(
+        monkeypatch,
+        [{"url": "https://public.example/one", "title": "One"}],
+    )
+    job = playlist_job(repository)
+    monkeypatch.setattr(zipfile.ZipFile, "testzip", lambda self: "corrupt-member")
+
+    with pytest.raises(DownloadPipelineError, match="archive validation"):
+        DownloadPipeline(repository, tmp_path).process(job)
+
+    job_dir = tmp_path / "jobs" / job.id
+    assert list(job_dir.glob("*.zip")) == []
+    assert (job_dir / "items" / "00001" / "media.mp4").is_file()

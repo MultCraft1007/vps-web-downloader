@@ -148,6 +148,9 @@ class DownloadPipeline:
                     progress_hook=self._playlist_progress_hook(
                         job.id, total=total, completed=processed, index=index
                     ),
+                    postprocessor_hook=self._playlist_postprocessor_hook(
+                        job.id, total=total, index=index
+                    ),
                 )
                 item_title = entry.get("title")
                 completed.append((result, item_title if isinstance(item_title, str) else None))
@@ -219,11 +222,13 @@ class DownloadPipeline:
         directory: Path,
         *,
         progress_hook: Any | None = None,
+        postprocessor_hook: Any | None = None,
     ) -> Path:
         options = self._options(
             job,
             directory,
             progress_hook=progress_hook or self._progress_hook(job.id),
+            postprocessor_hook=postprocessor_hook,
         )
         with safe_youtube_dl(options) as ydl:
             ydl.extract_info(url, download=True)
@@ -235,6 +240,7 @@ class DownloadPipeline:
         job_dir: Path,
         *,
         progress_hook: Any | None = None,
+        postprocessor_hook: Any | None = None,
     ) -> dict[str, Any]:
         common: dict[str, Any] = {
             "quiet": True,
@@ -242,7 +248,7 @@ class DownloadPipeline:
             "noplaylist": True,
             "outtmpl": str(job_dir / "media.%(ext)s"),
             "progress_hooks": [progress_hook or self._progress_hook(job.id)],
-            "postprocessor_hooks": [self._postprocessor_hook(job.id)],
+            "postprocessor_hooks": [postprocessor_hook or self._postprocessor_hook(job.id)],
         }
         if self.ffmpeg_location is not None:
             common["ffmpeg_location"] = self.ffmpeg_location
@@ -305,6 +311,19 @@ class DownloadPipeline:
 
         return hook
 
+    def _playlist_postprocessor_hook(self, job_id: str, *, total: int, index: int) -> Any:
+        def hook(event: Mapping[str, Any]) -> None:
+            try:
+                if event.get("status") in {"started", "processing"}:
+                    self.repository.update(
+                        job_id,
+                        message=f"Processando item {index} de {total}",
+                    )
+            except Exception:
+                logger.exception("Could not persist playlist processing for job %s", job_id)
+
+        return hook
+
     def _ensure_processing(self, job_id: str) -> None:
         current = self.repository.get(job_id)
         if current is None:
@@ -341,16 +360,16 @@ class DownloadPipeline:
         completed: list[tuple[Path, str | None]],
     ) -> None:
         names: set[str] = set()
-        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-            for source, title in completed:
-                if not self.storage.contains(job_id, source):
-                    raise DownloadPipelineError("playlist output escaped storage")
-                base = sanitize_filename(f"{title or 'item'}{source.suffix}")
-                member = self._deduplicate_name(base, names)
-                names.add(member.casefold())
-                bundle.write(source, arcname=member)
-
         try:
+            with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                for source, title in completed:
+                    if not self.storage.contains(job_id, source):
+                        raise DownloadPipelineError("playlist output escaped storage")
+                    base = sanitize_filename(f"{title or 'item'}{source.suffix}")
+                    member = self._deduplicate_name(base, names)
+                    names.add(member.casefold())
+                    bundle.write(source, arcname=member)
+
             with zipfile.ZipFile(archive, "r") as bundle:
                 members = bundle.namelist()
                 if not members or bundle.testzip() is not None:
@@ -359,7 +378,11 @@ class DownloadPipeline:
                     raise DownloadPipelineError("playlist archive names are ambiguous")
                 if any("/" in name or "\\" in name or name in {".", ".."} for name in members):
                     raise DownloadPipelineError("playlist archive member is unsafe")
-        except (OSError, zipfile.BadZipFile) as exc:
+        except DownloadPipelineError:
+            archive.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            archive.unlink(missing_ok=True)
             raise DownloadPipelineError("playlist archive validation failed") from exc
 
     @staticmethod
