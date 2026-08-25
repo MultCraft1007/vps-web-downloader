@@ -50,7 +50,18 @@ def resolve_hostname(hostname: str) -> tuple[str, ...]:
     except (socket.gaierror, OSError) as exc:
         raise DestinationResolutionError("Não foi possível resolver o destino.") from exc
 
-    addresses = tuple(sorted({record[4][0] for record in records}))
+    addresses_set: set[str] = set()
+    for record in records:
+        candidate = record[4][0]
+        if not isinstance(candidate, str):
+            raise DestinationResolutionError("O resolvedor retornou um destino inválido.")
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError as exc:
+            raise DestinationResolutionError("O resolvedor retornou um destino inválido.") from exc
+        addresses_set.add(candidate)
+
+    addresses = tuple(sorted(addresses_set))
     if not addresses:
         raise DestinationResolutionError("Não foi possível resolver o destino.")
     return addresses
