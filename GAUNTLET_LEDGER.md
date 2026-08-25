@@ -51,3 +51,5 @@ Entries are appended after each durable checkpoint and review verdict.
 ### Package rounds
 
 Entries are appended after each durable checkpoint and verdict.
+
+- Wave 1 checkpoint `b567cf7` (N1-N2): normalized IDs/options, controlled video/audio selectors, reusable guarded yt-dlp context, nullable-progress migration, and atomic FIFO reservation; 109 tests plus Ruff, format, Mypy, and compileall passed; state `partial`; 2 activations used.
