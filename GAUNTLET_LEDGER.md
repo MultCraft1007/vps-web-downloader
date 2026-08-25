@@ -56,3 +56,25 @@ Entries are appended after each durable checkpoint and verdict.
 - Wave 2 checkpoint `36238c4` (N3-N4): isolated real video/audio pipelines, progress/postprocessor hooks, sequential resilient worker, strict job creation, and path-free status API; 153 tests plus Ruff, format, Mypy, and compileall passed; state `partial`; 4 activations used.
 - Integrated checkpoint `103e5b1` (N5): configured one-thread lifespan worker with clean shutdown, repository/pipeline wiring, and operational documentation; 163 tests plus Ruff, format, Mypy, and compileall passed; live Uvicorn health/home, real-DNS job creation, and queued status smoke passed; ffmpeg/ffprobe real-media smoke unavailable on host; state `integrated`; 5 activations used.
 - Review round 1 of artifact `103e5b1`: 95.9/100, `AAA`, 0 critical failures, `ACCEPTED`; real ffmpeg/ffprobe media validation remains a declared environment limitation; state `AAA`; 6 activations used.
+
+## Package TASK-020 through TASK-035
+
+- Why: complete the browser-facing MVP with safe delivery, playlist handling, expiry, cleanup, and restart recovery.
+- What: isolated storage, safe filenames, HTTP delivery, vanilla frontend with polling/refresh recovery, individual and full-playlist processing, ZIP/partial success, configurable 60-minute TTL, cleanup, and restart reconciliation. Rate limiting, queue capacity, disk guards, deployment, Cloudflare, authentication, cancellation, and multiple workers remain out of scope.
+- How: independently owned slices, deterministic downloader/filesystem tests, browser smoke validation, durable Git checkpoints, and an independent AAA gate.
+- Budget: at most 12 microtasks, 14 activations, and 3 review rounds.
+- AAA rubric: Correctness 25, Completeness 20, Verification 20, Integrated coherence 15, Utility 10, Finish 10.
+
+### Ownership allowlist
+
+| ID | Owner | Allowed paths |
+|---|---|---|
+| P1 | lifecycle/storage specialist | `app/config.py`, `app/database.py`, `app/jobs.py`, `app/storage.py`, `app/filenames.py`, `app/cleanup.py`, `tests/test_storage.py`, `tests/test_filenames.py`, `tests/test_cleanup.py`, `tests/test_restart.py` |
+| P2 | playlist/pipeline specialist | `app/analyzer.py`, `app/api.py`, `app/downloader.py`, `app/worker.py`, `tests/test_analysis.py`, `tests/test_job_api.py`, `tests/test_downloader.py`, `tests/test_worker.py`, `tests/test_playlist.py`, `tests/test_delivery.py` |
+| P3 | frontend specialist | `app/static/index.html`, `app/static/styles.css`, `app/static/app.js`, `tests/test_frontend.py` |
+| P4 | integration specialist | `app/main.py`, `README.md`, `tests/test_app_core.py` |
+| P5 | independent AAA reviewer | read-only |
+
+### Package rounds
+
+Entries are appended after each durable checkpoint and verdict.
