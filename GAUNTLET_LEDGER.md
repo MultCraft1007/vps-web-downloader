@@ -1,0 +1,23 @@
+# Gauntlet Ledger — VPS Web Downloader
+
+## Contract
+
+- Why: establish a safe, persistent base for URL analysis before media downloads exist.
+- What: TASK-001 through TASK-008 only; downloads, workers, queues, conversion, auth, and full UI remain out of scope.
+- How: independently owned implementation slices, integrated verification, durable Git checkpoints, and an independent AAA gate.
+- Budget: at most 12 microtasks, 14 agent activations, and 3 review rounds.
+- AAA rubric: Correctness 25, Completeness 20, Verification 20, Integrated coherence 15, Utility 10, Finish 10.
+
+## Ownership allowlist
+
+| ID | Owner | Allowed paths |
+|---|---|---|
+| M1 | foundation specialist | `pyproject.toml`, `.gitignore`, `app/config.py`, `app/database.py`, `app/jobs.py`, `app/static/index.html`, `tests/test_app_core.py`, `tests/test_jobs.py` |
+| M2 | security specialist | `app/security.py`, `tests/test_security.py` |
+| M3 | media-analysis specialist | `app/analyzer.py`, `app/api.py`, `tests/test_analysis.py` |
+| M4 | integration specialist | `app/__init__.py`, `app/main.py`, `README.md` |
+| M5 | independent AAA reviewer | read-only |
+
+## Rounds
+
+Entries are appended after each durable checkpoint and review verdict.
