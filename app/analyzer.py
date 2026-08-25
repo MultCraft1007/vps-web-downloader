@@ -8,6 +8,7 @@ import threading
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, Literal, TypedDict
+from urllib.parse import urlsplit
 
 from yt_dlp import YoutubeDL  # type: ignore[import-untyped]
 from yt_dlp.utils import DownloadError  # type: ignore[import-untyped]
@@ -50,6 +51,7 @@ class PlaylistItem(TypedDict):
     thumbnail: str | None
     duration: int | float | None
     author: str | None
+    url: str | None
 
 
 class PlaylistResult(TypedDict):
@@ -153,6 +155,27 @@ def _duration(info: Mapping[str, Any]) -> int | float | None:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def playlist_entry_url(info: Mapping[str, Any]) -> str | None:
+    """Return a usable public entry URL without exposing extractor-only values."""
+
+    for key in ("webpage_url", "original_url", "url"):
+        candidate = info.get(key)
+        if not isinstance(candidate, str):
+            continue
+        try:
+            parsed = urlsplit(candidate)
+            if (
+                parsed.scheme.lower() in {"http", "https"}
+                and parsed.hostname
+                and parsed.username is None
+                and parsed.password is None
+            ):
+                return candidate
+        except ValueError:
+            continue
+    return None
+
+
 def _playlist_item(info: Mapping[str, Any]) -> PlaylistItem:
     return {
         "id": info.get("id") if isinstance(info.get("id"), str) else None,
@@ -160,6 +183,7 @@ def _playlist_item(info: Mapping[str, Any]) -> PlaylistItem:
         "thumbnail": _thumbnail(info),
         "duration": _duration(info),
         "author": _author(info),
+        "url": playlist_entry_url(info),
     }
 
 

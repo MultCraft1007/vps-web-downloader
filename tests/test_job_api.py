@@ -12,6 +12,7 @@ from app.api import get_repository, router
 from app.database import Database
 from app.jobs import DownloadJob, JobRepository, JobStatus
 from app.security import BlockedDestinationError
+from app.storage import JobStorage
 
 
 @pytest.fixture
@@ -22,9 +23,12 @@ def repository(tmp_path: Path) -> JobRepository:
 
 
 @pytest.fixture
-def client(repository: JobRepository, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def client(
+    repository: JobRepository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> TestClient:
     application = FastAPI()
     application.include_router(router)
+    application.state.storage = JobStorage(tmp_path)
     application.dependency_overrides[get_repository] = lambda: repository
     monkeypatch.setattr(api_module, "validate_public_url", lambda url: url)
     return TestClient(application)
@@ -69,6 +73,62 @@ def test_create_audio_job(client: TestClient, repository: JobRepository, audio_f
     job = repository.get(response.json()["job_id"])
     assert job is not None
     assert (job.media_type, job.quality, job.audio_format) == ("audio", None, audio_format)
+
+
+def test_create_playlist_job_requires_explicit_strict_boolean(
+    client: TestClient, repository: JobRepository
+) -> None:
+    created = client.post(
+        "/api/jobs",
+        json={
+            "url": "https://public.example/list",
+            "media_type": "video",
+            "quality": "best",
+            "is_playlist": True,
+        },
+    )
+    invalid = client.post(
+        "/api/jobs",
+        json={
+            "url": "https://public.example/list",
+            "media_type": "video",
+            "quality": "best",
+            "is_playlist": "true",
+        },
+    )
+
+    assert created.status_code == 201
+    job = repository.get(created.json()["job_id"])
+    assert job is not None and job.is_playlist is True
+    assert invalid.status_code == 422
+    assert _queued_count(repository) == 1
+
+
+def test_playlist_status_exposes_summary_without_paths(
+    client: TestClient, repository: JobRepository, tmp_path: Path
+) -> None:
+    job = repository.create(
+        "https://public.example/list",
+        media_type="video",
+        quality="best",
+        is_playlist=True,
+    )
+    repository.update(
+        job.id,
+        playlist_total=4,
+        playlist_completed=2,
+        playlist_failed=1,
+        playlist_failure_summary="1 de 4 itens falhou",
+    )
+
+    response = client.get(f"/api/jobs/{job.id}")
+
+    assert response.status_code == 200
+    assert response.json()["playlist_total"] == 4
+    assert response.json()["playlist_completed"] == 2
+    assert response.json()["playlist_failed"] == 1
+    assert response.json()["playlist_failure_summary"] == "1 de 4 itens falhou"
+    assert str(tmp_path) not in response.text
 
 
 @pytest.mark.parametrize(
@@ -192,16 +252,14 @@ def test_status_endpoint_reports_active_states(
 def test_ready_download_is_available_only_when_result_is_a_file(
     client: TestClient, repository: JobRepository, tmp_path: Path
 ) -> None:
-    output = tmp_path / "private" / "result.mp4"
-    output.parent.mkdir()
+    ready = _job_in_status(repository, JobStatus.READY, progress=100, message="Pronto")
+    output = JobStorage(tmp_path).create(ready.id) / "result.mp4"
     output.write_bytes(b"media")
-    ready = _job_in_status(
-        repository, JobStatus.READY, result_path=str(output), progress=100, message="Pronto"
-    )
+    ready = repository.update(ready.id, result_path=str(output))
     missing = _job_in_status(
         repository,
         JobStatus.READY,
-        result_path=str(tmp_path / "private" / "missing.mp4"),
+        result_path=str(JobStorage(tmp_path).job_dir(ready.id) / "missing.mp4"),
         progress=100,
         message="Pronto",
     )

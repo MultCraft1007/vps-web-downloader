@@ -1,15 +1,18 @@
-"""Controlled yt-dlp download pipelines for persisted jobs."""
+"""Controlled yt-dlp pipelines for individual media and playlists."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+import shutil
+import zipfile
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from yt_dlp.utils import DownloadError  # type: ignore[import-untyped]
 
-from app.analyzer import safe_youtube_dl
+from app.analyzer import playlist_entry_url, safe_youtube_dl
+from app.filenames import sanitize_filename
 from app.jobs import DownloadJob, JobRepository, JobStatus
 from app.media import (
     AudioFormat,
@@ -18,6 +21,8 @@ from app.media import (
     parse_video_quality,
     video_format_selector,
 )
+from app.security import validate_public_url
+from app.storage import JobStorage, StoragePathError
 
 logger = logging.getLogger(__name__)
 
@@ -41,17 +46,29 @@ _IGNORED_SUFFIXES = {
 
 
 class DownloadPipeline:
-    """Download one already-reserved job using backend-owned yt-dlp options."""
+    """Process one reserved job using backend-owned yt-dlp options."""
 
     def __init__(
         self,
         repository: JobRepository,
-        data_dir: Path | str,
+        data_dir: Path | str | JobStorage | None = None,
         *,
+        storage: JobStorage | None = None,
         ffmpeg_location: Path | str | None = None,
     ) -> None:
         self.repository = repository
-        self.data_dir = Path(data_dir).resolve()
+        if storage is not None and data_dir is not None:
+            raise ValueError("provide data_dir or storage, not both")
+        if storage is not None:
+            configured_storage = storage
+        elif isinstance(data_dir, JobStorage):
+            configured_storage = data_dir
+        elif data_dir is not None:
+            configured_storage = JobStorage(data_dir)
+        else:
+            raise ValueError("data_dir or storage is required")
+        self.storage = configured_storage
+        self.data_dir = self.storage.data_dir
         self.ffmpeg_location = str(Path(ffmpeg_location).resolve()) if ffmpeg_location else None
 
     def process(self, job: DownloadJob) -> DownloadJob:
@@ -60,21 +77,13 @@ class DownloadPipeline:
         if job.status is not JobStatus.PREPARING:
             raise DownloadPipelineError("job is not ready for processing")
         try:
-            job_dir = self._job_directory(job.id)
-            job_dir.mkdir(parents=True, exist_ok=True)
-            options = self._options(job, job_dir)
-            self.repository.transition(job.id, JobStatus.DOWNLOADING, message="Baixando")
-            with safe_youtube_dl(options) as ydl:
-                ydl.extract_info(job.source_url, download=True)
-            self._ensure_processing(job.id)
-            result = self._find_result(job_dir, job)
-            self.repository.update(
-                job.id,
-                result_path=str(result),
-                result_name=result.name,
+            self.storage.remove(job.id)
+            job_dir = self.storage.create(job.id)
+            return (
+                self._process_playlist(job, job_dir)
+                if job.is_playlist
+                else self._process_one(job, job.source_url, job_dir)
             )
-            self.repository.update(job.id, progress=100.0)
-            return self.repository.transition(job.id, JobStatus.READY, message="Pronto")
         except DownloadPipelineError:
             raise
         except DownloadError as exc:
@@ -84,20 +93,155 @@ class DownloadPipeline:
             logger.exception("Unexpected download failure for job %s", job.id)
             raise DownloadPipelineError("media processing failed") from exc
 
-    def _job_directory(self, job_id: str) -> Path:
-        jobs_root = (self.data_dir / "jobs").resolve()
-        candidate = (jobs_root / job_id).resolve()
-        if candidate.parent != jobs_root:
-            raise DownloadPipelineError("invalid job storage location")
-        return candidate
+    def _process_one(self, job: DownloadJob, url: str, job_dir: Path) -> DownloadJob:
+        self.repository.transition(job.id, JobStatus.DOWNLOADING, message="Baixando")
+        result = self._download_item(job, url, job_dir)
+        self._ensure_processing(job.id)
+        self.repository.update(
+            job.id,
+            result_path=str(result),
+            result_name=sanitize_filename(result.name),
+            progress=100.0,
+        )
+        return self.repository.transition(job.id, JobStatus.READY, message="Pronto")
 
-    def _options(self, job: DownloadJob, job_dir: Path) -> dict[str, Any]:
+    def _process_playlist(self, job: DownloadJob, job_dir: Path) -> DownloadJob:
+        title, entries = self._enumerate_playlist(job.source_url)
+        total = len(entries)
+        if total == 0:
+            self.repository.update(
+                job.id,
+                playlist_total=0,
+                playlist_failure_summary="Nenhum item processável foi encontrado.",
+            )
+            raise DownloadPipelineError("playlist contains no processable entries")
+
+        self.repository.update(job.id, playlist_total=total, progress=0.0)
+        self.repository.transition(
+            job.id, JobStatus.DOWNLOADING, message=f"Baixando item 1 de {total}"
+        )
+        completed: list[tuple[Path, str | None]] = []
+        failed = 0
+        items_dir = self.storage.resolve(job.id, "items")
+        items_dir.mkdir()
+
+        for index, entry in enumerate(entries, start=1):
+            processed = len(completed) + failed
+            self.repository.update(
+                job.id,
+                message=f"Baixando item {index} de {total}",
+                progress=processed / total * 100.0,
+            )
+            try:
+                if not isinstance(entry, Mapping):
+                    raise DownloadPipelineError("playlist entry is unavailable")
+                item_url = playlist_entry_url(entry)
+                if item_url is None:
+                    raise DownloadPipelineError("playlist entry has no public URL")
+                safe_url = validate_public_url(item_url)
+                item_dir = self.storage.resolve(job.id, f"items/{index:05d}")
+                item_dir.mkdir()
+                result = self._download_item(
+                    job,
+                    safe_url,
+                    item_dir,
+                    progress_hook=self._playlist_progress_hook(
+                        job.id, total=total, completed=processed, index=index
+                    ),
+                )
+                item_title = entry.get("title")
+                completed.append((result, item_title if isinstance(item_title, str) else None))
+            except Exception:
+                failed += 1
+                logger.warning("Playlist item %s failed for job %s", index, job.id)
+
+            done = len(completed) + failed
+            summary = f"{failed} de {total} itens falharam" if failed else None
+            self.repository.update(
+                job.id,
+                playlist_completed=len(completed),
+                playlist_failed=failed,
+                playlist_failure_summary=summary,
+                progress=done / total * 100.0,
+                message=f"Processados {done} de {total} itens",
+            )
+
+        if not completed:
+            raise DownloadPipelineError("no playlist item could be processed")
+
+        self._ensure_processing(job.id)
+        self.repository.update(job.id, message="Criando arquivo ZIP")
+        archive_name = sanitize_filename(f"{title or 'playlist'}.zip", fallback="playlist.zip")
+        archive = self.storage.resolve(job.id, archive_name)
+        self._create_validated_archive(job.id, archive, completed)
+
+        try:
+            if items_dir.is_dir() and self.storage.contains(job.id, items_dir):
+                shutil.rmtree(items_dir)
+        except OSError:
+            logger.warning("Could not remove playlist intermediates for job %s", job.id)
+
+        message = "Pronto com falhas" if failed else "Pronto"
+        self.repository.update(
+            job.id,
+            result_path=str(archive),
+            result_name=archive_name,
+            progress=100.0,
+        )
+        return self.repository.transition(job.id, JobStatus.READY, message=message)
+
+    def _enumerate_playlist(self, url: str) -> tuple[str | None, list[object]]:
+        options: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "extract_flat": True,
+            "noplaylist": False,
+        }
+        with safe_youtube_dl(options) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if not isinstance(info, Mapping):
+                raise DownloadPipelineError("playlist metadata is invalid")
+            raw_entries = info.get("entries")
+            if raw_entries is None or isinstance(raw_entries, (str, bytes, Mapping)):
+                entries: list[object] = []
+            elif isinstance(raw_entries, Iterable):
+                entries = list(raw_entries)
+            else:
+                entries = []
+            title = info.get("title")
+            return title if isinstance(title, str) else None, entries
+
+    def _download_item(
+        self,
+        job: DownloadJob,
+        url: str,
+        directory: Path,
+        *,
+        progress_hook: Any | None = None,
+    ) -> Path:
+        options = self._options(
+            job,
+            directory,
+            progress_hook=progress_hook or self._progress_hook(job.id),
+        )
+        with safe_youtube_dl(options) as ydl:
+            ydl.extract_info(url, download=True)
+        return self._find_result(directory, job)
+
+    def _options(
+        self,
+        job: DownloadJob,
+        job_dir: Path,
+        *,
+        progress_hook: Any | None = None,
+    ) -> dict[str, Any]:
         common: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
             "outtmpl": str(job_dir / "media.%(ext)s"),
-            "progress_hooks": [self._progress_hook(job.id)],
+            "progress_hooks": [progress_hook or self._progress_hook(job.id)],
             "postprocessor_hooks": [self._postprocessor_hook(job.id)],
         }
         if self.ffmpeg_location is not None:
@@ -106,14 +250,12 @@ class DownloadPipeline:
         if job.media_type == "video":
             if job.quality is None:
                 raise DownloadPipelineError("invalid video selection")
-            quality = parse_video_quality(job.quality)
-            common["format"] = video_format_selector(quality)
+            common["format"] = video_format_selector(parse_video_quality(job.quality))
             return common
         if job.media_type == "audio":
             if job.audio_format is None:
                 raise DownloadPipelineError("invalid audio selection")
-            audio_format = parse_audio_format(job.audio_format)
-            common.update(audio_download_options(audio_format))
+            common.update(audio_download_options(parse_audio_format(job.audio_format)))
             return common
         raise DownloadPipelineError("invalid media type")
 
@@ -122,25 +264,42 @@ class DownloadPipeline:
             try:
                 if event.get("status") != "downloading":
                     return
-                downloaded = self._number(event.get("downloaded_bytes"))
-                total = self._number(event.get("total_bytes"))
-                if total is None:
-                    total = self._number(event.get("total_bytes_estimate"))
-                progress = None
-                if downloaded is not None and total is not None and total > 0:
-                    progress = min(100.0, max(0.0, downloaded / total * 100.0))
-                self.repository.update(job_id, progress=progress, message="Baixando")
+                self.repository.update(
+                    job_id,
+                    progress=self._event_progress(event),
+                    message="Baixando",
+                )
             except Exception:
                 logger.exception("Could not persist download progress for job %s", job_id)
+
+        return hook
+
+    def _playlist_progress_hook(
+        self, job_id: str, *, total: int, completed: int, index: int
+    ) -> Any:
+        def hook(event: Mapping[str, Any]) -> None:
+            try:
+                if event.get("status") != "downloading":
+                    return
+                item_progress = self._event_progress(event)
+                aggregate = completed / total * 100.0
+                if item_progress is not None:
+                    aggregate = (completed + item_progress / 100.0) / total * 100.0
+                self.repository.update(
+                    job_id,
+                    progress=aggregate,
+                    message=f"Baixando item {index} de {total}",
+                )
+            except Exception:
+                logger.exception("Could not persist playlist progress for job %s", job_id)
 
         return hook
 
     def _postprocessor_hook(self, job_id: str) -> Any:
         def hook(event: Mapping[str, Any]) -> None:
             try:
-                if event.get("status") not in {"started", "processing"}:
-                    return
-                self._ensure_processing(job_id)
+                if event.get("status") in {"started", "processing"}:
+                    self._ensure_processing(job_id)
             except Exception:
                 logger.exception("Could not persist processing status for job %s", job_id)
 
@@ -158,13 +317,13 @@ class DownloadPipeline:
             raise DownloadPipelineError("invalid processing state")
 
     def _find_result(self, job_dir: Path, job: DownloadJob) -> Path:
-        resolved_dir = job_dir.resolve()
         candidates = [
-            path.resolve()
+            path
             for path in job_dir.glob("media.*")
-            if path.is_file() and path.suffix.lower() not in _IGNORED_SUFFIXES
+            if path.is_file()
+            and path.suffix.lower() not in _IGNORED_SUFFIXES
+            and self.storage.contains(job.id, path)
         ]
-        candidates = [path for path in candidates if path.parent == resolved_dir]
         if job.media_type == "audio" and job.audio_format not in {None, AudioFormat.BEST.value}:
             requested = [
                 path for path in candidates if path.suffix.lower() == f".{job.audio_format}"
@@ -173,10 +332,67 @@ class DownloadPipeline:
                 candidates = requested
         if len(candidates) != 1:
             raise DownloadPipelineError("media output is missing or ambiguous")
-        return candidates[0]
+        return candidates[0].resolve()
+
+    def _create_validated_archive(
+        self,
+        job_id: str,
+        archive: Path,
+        completed: list[tuple[Path, str | None]],
+    ) -> None:
+        names: set[str] = set()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            for source, title in completed:
+                if not self.storage.contains(job_id, source):
+                    raise DownloadPipelineError("playlist output escaped storage")
+                base = sanitize_filename(f"{title or 'item'}{source.suffix}")
+                member = self._deduplicate_name(base, names)
+                names.add(member.casefold())
+                bundle.write(source, arcname=member)
+
+        try:
+            with zipfile.ZipFile(archive, "r") as bundle:
+                members = bundle.namelist()
+                if not members or bundle.testzip() is not None:
+                    raise DownloadPipelineError("playlist archive validation failed")
+                if len(members) != len(set(name.casefold() for name in members)):
+                    raise DownloadPipelineError("playlist archive names are ambiguous")
+                if any("/" in name or "\\" in name or name in {".", ".."} for name in members):
+                    raise DownloadPipelineError("playlist archive member is unsafe")
+        except (OSError, zipfile.BadZipFile) as exc:
+            raise DownloadPipelineError("playlist archive validation failed") from exc
+
+    @staticmethod
+    def _deduplicate_name(base: str, used: set[str]) -> str:
+        candidate = base
+        suffix = Path(base).suffix
+        stem = base[: -len(suffix)] if suffix else base
+        index = 2
+        while candidate.casefold() in used:
+            candidate = sanitize_filename(f"{stem} ({index}){suffix}")
+            index += 1
+        return candidate
+
+    @staticmethod
+    def _event_progress(event: Mapping[str, Any]) -> float | None:
+        downloaded = DownloadPipeline._number(event.get("downloaded_bytes"))
+        total = DownloadPipeline._number(event.get("total_bytes"))
+        if total is None:
+            total = DownloadPipeline._number(event.get("total_bytes_estimate"))
+        if downloaded is None or total is None or total <= 0:
+            return None
+        return min(100.0, max(0.0, downloaded / total * 100.0))
 
     @staticmethod
     def _number(value: object) -> float | None:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return float(value)
         return None
+
+    def _job_directory(self, job_id: str) -> Path:
+        """Compatibility helper retained for callers and storage-security tests."""
+
+        try:
+            return self.storage.job_dir(job_id)
+        except StoragePathError as exc:
+            raise DownloadPipelineError("invalid job storage location") from exc

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from app.analyzer import (
@@ -16,7 +17,8 @@ from app.analyzer import (
     UnsupportedURLError,
     YtDlpAnalyzer,
 )
-from app.jobs import DownloadJob, JobRepository, JobStatus
+from app.filenames import sanitize_filename
+from app.jobs import DownloadJob, JobRepository, JobStatus, utc_now
 from app.media import parse_audio_format, parse_video_quality
 from app.security import (
     BlockedDestinationError,
@@ -24,6 +26,7 @@ from app.security import (
     InvalidURLError,
     validate_public_url,
 )
+from app.storage import JobStorage
 
 router = APIRouter(prefix="/api", tags=["analysis"])
 
@@ -41,6 +44,7 @@ class CreateJobRequest(BaseModel):
     media_type: Literal["video", "audio"]
     quality: str | None = None
     audio_format: str | None = None
+    is_playlist: StrictBool = False
 
 
 class CreateJobResponse(BaseModel):
@@ -54,6 +58,11 @@ class JobStatusResponse(BaseModel):
     progress: float | None
     message: str | None
     download_available: bool
+    expires_at: datetime | None
+    playlist_total: int | None = None
+    playlist_completed: int | None = None
+    playlist_failed: int | None = None
+    playlist_failure_summary: str | None
 
 
 def get_analyzer() -> YtDlpAnalyzer:
@@ -67,6 +76,16 @@ def get_repository(request: Request) -> JobRepository:
     if not isinstance(repository, JobRepository):
         raise RuntimeError("application repository is not initialized")
     return repository
+
+
+def get_storage(request: Request) -> JobStorage:
+    storage = getattr(request.app.state, "storage", None)
+    if not isinstance(storage, JobStorage):
+        pipeline = getattr(request.app.state, "pipeline", None)
+        storage = getattr(pipeline, "storage", None)
+    if not isinstance(storage, JobStorage):
+        raise RuntimeError("application storage is not initialized")
+    return storage
 
 
 def _public_error(status_code: int, code: str, message: str) -> HTTPException:
@@ -188,23 +207,35 @@ async def create_job(
         media_type=payload.media_type,
         quality=quality,
         audio_format=audio_format,
+        is_playlist=payload.is_playlist,
     )
     return CreateJobResponse(job_id=job.id, status="queued")
 
 
-def _download_available(job: DownloadJob) -> bool:
-    return (
-        job.status is JobStatus.READY
-        and job.result_path is not None
-        and Path(job.result_path).is_file()
+def _is_expired(job: DownloadJob) -> bool:
+    return job.status is JobStatus.EXPIRED or (
+        job.status is JobStatus.READY and job.expires_at is not None and job.expires_at <= utc_now()
     )
 
 
-@router.get("/jobs/{job_id}", response_model=JobStatusResponse, tags=["jobs"])
+def _download_available(job: DownloadJob, storage: JobStorage) -> bool:
+    return (
+        job.status is JobStatus.READY
+        and not _is_expired(job)
+        and storage.result(job.id, job.result_path) is not None
+    )
+
+
+@router.get(
+    "/jobs/{job_id}",
+    response_model=None,
+    tags=["jobs"],
+)
 async def get_job_status(
     job_id: str,
     repository: Annotated[JobRepository, Depends(get_repository)],
-) -> JobStatusResponse:
+    storage: Annotated[JobStorage, Depends(get_storage)],
+) -> dict[str, object]:
     job = await run_in_threadpool(repository.get, job_id)
     if job is None:
         raise _public_error(
@@ -214,10 +245,48 @@ async def get_job_status(
         )
 
     message = "Falha no processamento." if job.status is JobStatus.ERROR else job.message
-    return JobStatusResponse(
-        job_id=job.id,
-        status=job.status,
-        progress=job.progress,
-        message=message,
-        download_available=_download_available(job),
-    )
+    response: dict[str, object] = {
+        "job_id": job.id,
+        "status": job.status,
+        "progress": job.progress,
+        "message": message,
+        "download_available": _download_available(job, storage),
+    }
+    if job.expires_at is not None:
+        response["expires_at"] = job.expires_at.isoformat()
+    if job.is_playlist:
+        response.update(
+            playlist_total=job.playlist_total,
+            playlist_completed=job.playlist_completed,
+            playlist_failed=job.playlist_failed,
+            playlist_failure_summary=job.playlist_failure_summary,
+        )
+    return response
+
+
+@router.get("/jobs/{job_id}/download", response_class=FileResponse, tags=["jobs"])
+async def download_job_result(
+    job_id: str,
+    repository: Annotated[JobRepository, Depends(get_repository)],
+    storage: Annotated[JobStorage, Depends(get_storage)],
+) -> FileResponse:
+    job = await run_in_threadpool(repository.get, job_id)
+    if job is None:
+        raise _public_error(status.HTTP_404_NOT_FOUND, "job_not_found", "Job não encontrado.")
+    if _is_expired(job):
+        raise _public_error(status.HTTP_410_GONE, "job_expired", "O resultado expirou.")
+    if job.status is not JobStatus.READY:
+        raise _public_error(
+            status.HTTP_409_CONFLICT,
+            "job_not_ready",
+            "O resultado ainda não está disponível.",
+        )
+    result = await run_in_threadpool(storage.result, job.id, job.result_path)
+    if result is None:
+        raise _public_error(
+            status.HTTP_404_NOT_FOUND,
+            "result_not_found",
+            "O arquivo do resultado não foi encontrado.",
+        )
+    filename = sanitize_filename(job.result_name, fallback="download")
+    return FileResponse(result, filename=filename, media_type="application/octet-stream")

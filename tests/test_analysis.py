@@ -79,7 +79,17 @@ def test_normalizes_playlist_and_skips_invalid_entries() -> None:
             "_type": "playlist",
             "id": "playlist-1",
             "title": "List",
-            "entries": iter([{"id": "entry-1", "title": "One", "channel": "Channel"}, None]),
+            "entries": iter(
+                [
+                    {
+                        "id": "entry-1",
+                        "title": "One",
+                        "channel": "Channel",
+                        "webpage_url": "https://public.example/watch/entry-1",
+                    },
+                    None,
+                ]
+            ),
         }
     )
     assert result == {
@@ -93,6 +103,7 @@ def test_normalizes_playlist_and_skips_invalid_entries() -> None:
                 "thumbnail": None,
                 "duration": None,
                 "author": "Channel",
+                "url": "https://public.example/watch/entry-1",
             }
         ],
     }
@@ -117,6 +128,7 @@ def test_normalizes_minimal_playlist_without_raw_extractor_data() -> None:
                 "thumbnail": None,
                 "duration": None,
                 "author": None,
+                "url": None,
             }
         ],
     }
