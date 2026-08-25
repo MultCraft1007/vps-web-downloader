@@ -41,6 +41,19 @@ def test_frontend_covers_analysis_jobs_polling_and_recovery_contracts() -> None:
     assert "encodeURIComponent(jobId)}/download" in source
 
 
+def test_frontend_consumes_playlist_status_contract_without_legacy_names() -> None:
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+
+    assert "job.playlist_total" in source
+    assert "job.playlist_completed" in source
+    assert "job.playlist_failed" in source
+    assert 'typeof job.playlist_failure_summary === "string"' in source
+    assert "ui.jobSummary.textContent" in source
+    assert "job.total_items" not in source
+    assert "job.completed_items" not in source
+    assert "job.failed_items" not in source
+
+
 def test_frontend_only_offers_public_domain_choices() -> None:
     source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
 

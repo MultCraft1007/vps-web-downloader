@@ -187,8 +187,16 @@
     const track = ui.progressBar.parentElement;
     if (progress === null && !TERMINAL_STATES.has(status)) { track.classList.add("indeterminate"); track.setAttribute("aria-valuetext", "Progresso indisponível"); track.removeAttribute("aria-valuenow"); }
     else { track.classList.remove("indeterminate"); const shown = status === "ready" ? 100 : (progress || 0); ui.progressBar.style.width = `${shown}%`; track.setAttribute("aria-valuenow", String(Math.round(shown))); track.setAttribute("aria-valuetext", `${Math.round(shown)}%`); }
-    const total = Number(job.total_items), completed = Number(job.completed_items), failed = Number(job.failed_items);
-    if (Number.isFinite(total) && total > 0) { ui.jobSummary.textContent = `${Number.isFinite(completed) ? completed : 0} de ${total} itens concluídos${failed > 0 ? `. ${failed} não puderam ser baixados.` : "."}`; ui.jobSummary.hidden = false; } else ui.jobSummary.hidden = true;
+    const total = Number(job.playlist_total), completed = Number(job.playlist_completed), failed = Number(job.playlist_failed);
+    if (Number.isFinite(total) && total > 0) {
+      const completedCount = Number.isFinite(completed) ? completed : 0;
+      const failureSummary = failed > 0 && typeof job.playlist_failure_summary === "string"
+        ? job.playlist_failure_summary.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 300)
+        : "";
+      const fallbackFailure = failed > 0 ? `${failed} não puderam ser baixados.` : "";
+      ui.jobSummary.textContent = `${completedCount} de ${total} itens concluídos. ${failureSummary || fallbackFailure}`.trim();
+      ui.jobSummary.hidden = false;
+    } else ui.jobSummary.hidden = true;
     if (job.expires_at && status === "ready") { const expires = new Date(job.expires_at); ui.jobExpiry.textContent = Number.isNaN(expires.valueOf()) ? "Arquivo temporário disponível por tempo limitado." : `Disponível até ${expires.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.`; ui.jobExpiry.hidden = false; } else ui.jobExpiry.hidden = true;
     const available = status === "ready" && job.download_available === true;
     ui.downloadLink.href = available ? `${API.jobs}/${encodeURIComponent(jobId)}/download` : "#"; ui.downloadLink.hidden = !available; ui.dismissJob.hidden = !TERMINAL_STATES.has(status);
