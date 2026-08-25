@@ -53,3 +53,4 @@ Entries are appended after each durable checkpoint and review verdict.
 Entries are appended after each durable checkpoint and verdict.
 
 - Wave 1 checkpoint `b567cf7` (N1-N2): normalized IDs/options, controlled video/audio selectors, reusable guarded yt-dlp context, nullable-progress migration, and atomic FIFO reservation; 109 tests plus Ruff, format, Mypy, and compileall passed; state `partial`; 2 activations used.
+- Wave 2 checkpoint `36238c4` (N3-N4): isolated real video/audio pipelines, progress/postprocessor hooks, sequential resilient worker, strict job creation, and path-free status API; 153 tests plus Ruff, format, Mypy, and compileall passed; state `partial`; 4 activations used.
