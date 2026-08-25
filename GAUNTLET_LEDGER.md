@@ -21,3 +21,5 @@
 ## Rounds
 
 Entries are appended after each durable checkpoint and review verdict.
+
+- Partial checkpoint `296b782` (M1-M3): 13 owned files; 66 targeted tests passed; Ruff check and format check passed; compileall passed; state `partial`; 3 agent activations used.
