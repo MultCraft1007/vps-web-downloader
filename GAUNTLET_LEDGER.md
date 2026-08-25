@@ -53,6 +53,7 @@ Entries are appended after each durable checkpoint and review verdict.
 Entries are appended after each durable checkpoint and verdict.
 
 - Wave 1 checkpoint `995895b` (P1 + P3): isolated UUID storage, safe filenames, playlist summary migration, configurable TTL, cleanup/restart primitives, and responsive vanilla frontend with polling/refresh recovery; 202 tests plus Ruff, format, Mypy, compileall, and JavaScript syntax checks passed; state `partial`; 2 package activations used.
+- Interrupted P2 rescue checkpoint `ddef858`: normalized playlist item URLs, strict playlist job contract, storage-backed single/playlist pipelines, ZIP/partial-success behavior, status expansion, and HTTP delivery persisted after a turn interruption; 74 targeted analysis/API/delivery/playlist/downloader/worker tests passed; state `partial`; package activations unchanged because the same owner will resume.
 
 - Wave 1 checkpoint `b567cf7` (N1-N2): normalized IDs/options, controlled video/audio selectors, reusable guarded yt-dlp context, nullable-progress migration, and atomic FIFO reservation; 109 tests plus Ruff, format, Mypy, and compileall passed; state `partial`; 2 activations used.
 - Wave 2 checkpoint `36238c4` (N3-N4): isolated real video/audio pipelines, progress/postprocessor hooks, sequential resilient worker, strict job creation, and path-free status API; 153 tests plus Ruff, format, Mypy, and compileall passed; state `partial`; 4 activations used.
