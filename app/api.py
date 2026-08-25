@@ -1,11 +1,12 @@
-"""HTTP API for metadata analysis."""
+"""HTTP API for metadata analysis and persisted download jobs."""
 
 from __future__ import annotations
 
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict
 from starlette.concurrency import run_in_threadpool
 
 from app.analyzer import (
@@ -15,6 +16,8 @@ from app.analyzer import (
     UnsupportedURLError,
     YtDlpAnalyzer,
 )
+from app.jobs import DownloadJob, JobRepository, JobStatus
+from app.media import parse_audio_format, parse_video_quality
 from app.security import (
     BlockedDestinationError,
     DestinationResolutionError,
@@ -29,21 +32,50 @@ class AnalyzeRequest(BaseModel):
     url: str
 
 
+class CreateJobRequest(BaseModel):
+    """The complete and intentionally small public job-creation contract."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    media_type: Literal["video", "audio"]
+    quality: str | None = None
+    audio_format: str | None = None
+
+
+class CreateJobResponse(BaseModel):
+    job_id: str
+    status: Literal["queued"]
+
+
+class JobStatusResponse(BaseModel):
+    job_id: str
+    status: JobStatus
+    progress: float | None
+    message: str | None
+    download_available: bool
+
+
 def get_analyzer() -> YtDlpAnalyzer:
     return YtDlpAnalyzer()
+
+
+def get_repository(request: Request) -> JobRepository:
+    """Resolve the app-owned repository while remaining dependency-override friendly."""
+
+    repository = getattr(request.app.state, "repository", None)
+    if not isinstance(repository, JobRepository):
+        raise RuntimeError("application repository is not initialized")
+    return repository
 
 
 def _public_error(status_code: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"code": code, "message": message})
 
 
-@router.post("/analyze", response_model=None)
-async def analyze_url(
-    payload: AnalyzeRequest,
-    analyzer: Annotated[YtDlpAnalyzer, Depends(get_analyzer)],
-) -> AnalysisResult:
+def _validate_url(url: str) -> str:
     try:
-        safe_url = validate_public_url(payload.url)
+        return validate_public_url(url)
     except DestinationResolutionError as exc:
         raise _public_error(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -62,6 +94,14 @@ async def analyze_url(
             "blocked_destination",
             "O destino informado não é permitido.",
         ) from exc
+
+
+@router.post("/analyze", response_model=None)
+async def analyze_url(
+    payload: AnalyzeRequest,
+    analyzer: Annotated[YtDlpAnalyzer, Depends(get_analyzer)],
+) -> AnalysisResult:
+    safe_url = await run_in_threadpool(_validate_url, payload.url)
 
     try:
         return await run_in_threadpool(analyzer.analyze, safe_url)
@@ -95,3 +135,89 @@ async def analyze_url(
             "analysis_error",
             "Não foi possível analisar a URL.",
         ) from exc
+
+
+def _validate_job_choices(payload: CreateJobRequest) -> tuple[str | None, str | None]:
+    if payload.media_type == "video":
+        if payload.quality is None or payload.audio_format is not None:
+            raise _public_error(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_options",
+                "Informe somente uma qualidade válida para vídeo.",
+            )
+        try:
+            return parse_video_quality(payload.quality).value, None
+        except ValueError as exc:
+            raise _public_error(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_quality",
+                "A qualidade de vídeo informada não é permitida.",
+            ) from exc
+
+    if payload.audio_format is None or payload.quality is not None:
+        raise _public_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_options",
+            "Informe somente um formato válido para áudio.",
+        )
+    try:
+        return None, parse_audio_format(payload.audio_format).value
+    except ValueError as exc:
+        raise _public_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_audio_format",
+            "O formato de áudio informado não é permitido.",
+        ) from exc
+
+
+@router.post(
+    "/jobs",
+    response_model=CreateJobResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["jobs"],
+)
+async def create_job(
+    payload: CreateJobRequest,
+    repository: Annotated[JobRepository, Depends(get_repository)],
+) -> CreateJobResponse:
+    quality, audio_format = _validate_job_choices(payload)
+    safe_url = await run_in_threadpool(_validate_url, payload.url)
+    job = await run_in_threadpool(
+        repository.create,
+        safe_url,
+        media_type=payload.media_type,
+        quality=quality,
+        audio_format=audio_format,
+    )
+    return CreateJobResponse(job_id=job.id, status="queued")
+
+
+def _download_available(job: DownloadJob) -> bool:
+    return (
+        job.status is JobStatus.READY
+        and job.result_path is not None
+        and Path(job.result_path).is_file()
+    )
+
+
+@router.get("/jobs/{job_id}", response_model=JobStatusResponse, tags=["jobs"])
+async def get_job_status(
+    job_id: str,
+    repository: Annotated[JobRepository, Depends(get_repository)],
+) -> JobStatusResponse:
+    job = await run_in_threadpool(repository.get, job_id)
+    if job is None:
+        raise _public_error(
+            status.HTTP_404_NOT_FOUND,
+            "job_not_found",
+            "Job não encontrado.",
+        )
+
+    message = "Falha no processamento." if job.status is JobStatus.ERROR else job.message
+    return JobStatusResponse(
+        job_id=job.id,
+        status=job.status,
+        progress=job.progress,
+        message=message,
+        download_available=_download_available(job),
+    )
