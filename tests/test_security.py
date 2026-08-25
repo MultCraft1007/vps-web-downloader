@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import socket
+from typing import cast
 
 import pytest
 
 from app.security import (
     BlockedDestinationError,
     DestinationResolutionError,
+    GetAddrInfoResult,
+    IntGetAddrInfoRecord,
     InvalidURLError,
+    guarded_getaddrinfo,
     validate_public_url,
 )
 
@@ -161,3 +165,167 @@ def test_resolution_failure_is_sanitized(resolver) -> None:
         validate_public_url("https://unresolvable.example/video", resolver=resolver)
 
     assert "technical detail" not in str(captured.value)
+
+
+def addrinfo_record(address: str) -> IntGetAddrInfoRecord:
+    if ":" in address:
+        return (socket.AF_INET6, socket.SOCK_STREAM, 6, "", (address, 443, 0, 0))
+    return (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))
+
+
+def test_guarded_getaddrinfo_returns_the_exact_approved_records() -> None:
+    records = [addrinfo_record(PUBLIC_V4), addrinfo_record(PUBLIC_V6)]
+    calls: list[tuple[object, ...]] = []
+
+    def delegate(
+        host: str | bytes | None,
+        port: str | bytes | int | None,
+        family: int = 0,
+        type: int = 0,
+        proto: int = 0,
+        flags: int = 0,
+    ) -> GetAddrInfoResult:
+        calls.append((host, port, family, type, proto, flags))
+        return records
+
+    result = guarded_getaddrinfo(
+        "media.example",
+        443,
+        socket.AF_UNSPEC,
+        socket.SOCK_STREAM,
+        6,
+        socket.AI_ADDRCONFIG,
+        delegate=delegate,
+    )
+
+    assert result is records
+    assert calls == [
+        (
+            "media.example",
+            443,
+            socket.AF_UNSPEC,
+            socket.SOCK_STREAM,
+            6,
+            socket.AI_ADDRCONFIG,
+        )
+    ]
+
+
+def test_guarded_getaddrinfo_blocks_rebinding_on_connection_resolution() -> None:
+    safe_url = validate_public_url("https://media.example/video", resolver=resolver_for(PUBLIC_V4))
+    answers = iter(
+        [
+            [addrinfo_record(PUBLIC_V4)],
+            [addrinfo_record("127.0.0.1")],
+        ]
+    )
+
+    def rebound_delegate(
+        _host: str | bytes | None,
+        _port: str | bytes | int | None,
+        _family: int = 0,
+        _type: int = 0,
+        _proto: int = 0,
+        _flags: int = 0,
+    ) -> GetAddrInfoResult:
+        return next(answers)
+
+    approved = guarded_getaddrinfo("media.example", 443, delegate=rebound_delegate)
+
+    with pytest.raises(BlockedDestinationError):
+        guarded_getaddrinfo("media.example", 443, delegate=rebound_delegate)
+
+    assert safe_url == "https://media.example/video"
+    assert approved == [addrinfo_record(PUBLIC_V4)]
+
+
+def test_guarded_getaddrinfo_rejects_private_literal_before_delegate() -> None:
+    called = False
+
+    def delegate(
+        _host: str | bytes | None,
+        _port: str | bytes | int | None,
+        _family: int = 0,
+        _type: int = 0,
+        _proto: int = 0,
+        _flags: int = 0,
+    ) -> GetAddrInfoResult:
+        nonlocal called
+        called = True
+        return [addrinfo_record(PUBLIC_V4)]
+
+    with pytest.raises(BlockedDestinationError):
+        guarded_getaddrinfo("::ffff:10.0.0.1", 443, delegate=delegate)
+
+    assert called is False
+
+
+def test_guarded_getaddrinfo_rejects_localhost_before_delegate() -> None:
+    called = False
+
+    def delegate(
+        _host: str | bytes | None,
+        _port: str | bytes | int | None,
+        _family: int = 0,
+        _type: int = 0,
+        _proto: int = 0,
+        _flags: int = 0,
+    ) -> GetAddrInfoResult:
+        nonlocal called
+        called = True
+        return [addrinfo_record(PUBLIC_V4)]
+
+    with pytest.raises(BlockedDestinationError):
+        guarded_getaddrinfo("LOCALHOST.", 443, delegate=delegate)
+
+    assert called is False
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [addrinfo_record("192.168.1.1")],
+        [addrinfo_record(PUBLIC_V4), addrinfo_record("10.0.0.1")],
+        [],
+    ],
+)
+def test_guarded_getaddrinfo_rejects_private_mixed_or_empty_results(
+    records: list[IntGetAddrInfoRecord],
+) -> None:
+    def delegate(
+        _host: str | bytes | None,
+        _port: str | bytes | int | None,
+        _family: int = 0,
+        _type: int = 0,
+        _proto: int = 0,
+        _flags: int = 0,
+    ) -> GetAddrInfoResult:
+        return records
+
+    expected = BlockedDestinationError if records else DestinationResolutionError
+    with pytest.raises(expected):
+        guarded_getaddrinfo("media.example", 443, delegate=delegate)
+
+
+def test_guarded_getaddrinfo_sanitizes_delegate_and_malformed_results() -> None:
+    def failing_delegate(
+        _host: str | bytes | None,
+        _port: str | bytes | int | None,
+        _family: int = 0,
+        _type: int = 0,
+        _proto: int = 0,
+        _flags: int = 0,
+    ) -> GetAddrInfoResult:
+        raise socket.gaierror("secret resolver detail")
+
+    with pytest.raises(DestinationResolutionError) as failed:
+        guarded_getaddrinfo("media.example", 443, delegate=failing_delegate)
+    assert "secret resolver detail" not in str(failed.value)
+
+    malformed = cast(
+        GetAddrInfoResult,
+        [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (123, 443))],
+    )
+    with pytest.raises(DestinationResolutionError) as invalid:
+        guarded_getaddrinfo("media.example", 443, delegate=lambda *args: malformed)
+    assert "123" not in str(invalid.value)

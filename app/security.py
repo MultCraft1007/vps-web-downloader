@@ -12,10 +12,33 @@ import ipaddress
 import re
 import socket
 from collections.abc import Callable, Iterable
+from typing import Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str], Iterable[str | IPAddress]]
+InternetSocketAddress = tuple[str, int] | tuple[str, int, int, int]
+RawSocketAddress = InternetSocketAddress | tuple[int, bytes]
+EnumGetAddrInfoRecord = tuple[socket.AddressFamily, socket.SocketKind, int, str, RawSocketAddress]
+IntGetAddrInfoRecord = tuple[int, int, int, str, InternetSocketAddress]
+GetAddrInfoRecord = EnumGetAddrInfoRecord | IntGetAddrInfoRecord
+GetAddrInfoResult = list[EnumGetAddrInfoRecord] | list[IntGetAddrInfoRecord]
+
+
+class GetAddrInfoDelegate(Protocol):
+    """Structural type for a socket-compatible address resolver."""
+
+    def __call__(
+        self,
+        host: str | bytes | None,
+        port: str | bytes | int | None,
+        family: int = 0,
+        type: int = 0,
+        proto: int = 0,
+        flags: int = 0,
+        /,
+    ) -> GetAddrInfoResult: ...
+
 
 _CONTROL_OR_SPACE = re.compile(r"[\x00-\x20\x7f]")
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
@@ -65,6 +88,67 @@ def resolve_hostname(hostname: str) -> tuple[str, ...]:
     if not addresses:
         raise DestinationResolutionError("Não foi possível resolver o destino.")
     return addresses
+
+
+def guarded_getaddrinfo(
+    host: str | bytes | None,
+    port: str | bytes | int | None,
+    family: int = 0,
+    type: int = 0,
+    proto: int = 0,
+    flags: int = 0,
+    *,
+    delegate: GetAddrInfoDelegate | None = None,
+) -> GetAddrInfoResult:
+    """Resolve once, approve every result, and return those exact records.
+
+    A transport can use this as its ``getaddrinfo`` callable and inject its real
+    resolver as ``delegate``.  The connection therefore consumes the records
+    checked in this call.  A later connection (including one caused by a
+    redirect) invokes the guard again and cannot reuse an earlier approval.
+    """
+
+    if host is None:
+        raise DestinationResolutionError("Não foi possível resolver o destino.")
+    if isinstance(host, bytes):
+        try:
+            text_host = host.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise DestinationResolutionError("O hostname do destino é inválido.") from exc
+    else:
+        text_host = host
+
+    policy_host = _canonical_hostname(text_host)
+    try:
+        literal = ipaddress.ip_address(policy_host)
+    except ValueError:
+        pass
+    else:
+        if _is_blocked_ip(literal):
+            raise BlockedDestinationError("O destino informado não é permitido.")
+
+    actual_delegate = socket.getaddrinfo if delegate is None else delegate
+    try:
+        records = actual_delegate(host, port, family, type, proto, flags)
+    except (OSError, ValueError) as exc:
+        raise DestinationResolutionError("Não foi possível resolver o destino.") from exc
+
+    if not records:
+        raise DestinationResolutionError("Não foi possível resolver o destino.")
+
+    addresses: list[IPAddress] = []
+    for record in records:
+        try:
+            candidate = record[4][0]
+        except (IndexError, TypeError) as exc:
+            raise DestinationResolutionError("O resolvedor retornou um destino inválido.") from exc
+        if not isinstance(candidate, str):
+            raise DestinationResolutionError("O resolvedor retornou um destino inválido.")
+        addresses.append(_parse_ip(candidate))
+
+    if any(_is_blocked_ip(address) for address in addresses):
+        raise BlockedDestinationError("O destino informado não é permitido.")
+    return records
 
 
 def _parse_ip(value: str | IPAddress) -> IPAddress:

@@ -47,9 +47,15 @@ Exemplo de payload:
 
 Este pacote não implementa download, conversão, fila, worker, progresso ou
 expiração. A proteção SSRF bloqueia hosts locais e endereços não públicos após
-resolução DNS. Nesta proteção inicial, o endereço DNS não é fixado (pinned) para
-a requisição posterior e redirects feitos pelo extrator não são revalidados;
-esses controles devem ser reforçados antes de operar em ambiente hostil.
+resolução DNS. Durante a análise, cada resolução usada pelo transporte é
+verificada, somente os registros previamente aprovados são devolvidos, redirects
+são revalidados, o transporte é forçado para `urllib` e proxies herdados do
+ambiente são desativados.
+
+O guard de rede é process-global e, por segurança, serializa as análises. Esta é
+uma fundação inicial para execução em um único processo; isolamento de rede e
+políticas de egress continuam recomendados como defesa em profundidade antes de
+operar em ambiente de produção hostil.
 
 ## Verificação
 

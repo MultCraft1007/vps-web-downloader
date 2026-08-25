@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+import socket
+import threading
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any, Literal, TypedDict
 
 from yt_dlp import YoutubeDL  # type: ignore[import-untyped]
 from yt_dlp.utils import DownloadError  # type: ignore[import-untyped]
+
+from app.security import URLSecurityError, guarded_getaddrinfo
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +55,58 @@ class PlaylistResult(TypedDict):
 
 
 AnalysisResult = VideoResult | PlaylistResult
+
+_DNS_GUARD_LOCK = threading.Lock()
+
+
+@contextmanager
+def _guard_transport_dns() -> Iterator[None]:
+    """Guard every process-level DNS lookup made during one yt-dlp analysis.
+
+    ``socket.getaddrinfo`` is process-global, so the lock must cover both its
+    replacement and the complete extraction. Every lookup delegates exactly
+    once to the resolver captured before the replacement and validates the
+    returned socket addresses before the caller can connect to them.
+    """
+
+    with _DNS_GUARD_LOCK:
+        original_getaddrinfo = socket.getaddrinfo
+
+        def guarded_resolver(
+            host: str | bytes | None,
+            port: str | bytes | int | None,
+            family: int = 0,
+            type: int = 0,
+            proto: int = 0,
+            flags: int = 0,
+        ) -> Any:
+            return guarded_getaddrinfo(
+                host,
+                port,
+                family,
+                type,
+                proto,
+                flags,
+                delegate=original_getaddrinfo,
+            )
+
+        socket.getaddrinfo = guarded_resolver
+        try:
+            yield
+        finally:
+            socket.getaddrinfo = original_getaddrinfo
+
+
+class _SafeYoutubeDL(YoutubeDL):  # type: ignore[misc]
+    """YoutubeDL restricted to the stdlib urllib transport."""
+
+    def build_request_director(
+        self,
+        handlers: Iterable[Any],
+        preferences: Iterable[Any] | None = None,
+    ) -> Any:
+        urllib_handlers = [handler for handler in handlers if handler.RH_KEY == "Urllib"]
+        return super().build_request_director(urllib_handlers, preferences)
 
 
 def _author(info: Mapping[str, Any]) -> str | None:
@@ -122,11 +179,14 @@ class YtDlpAnalyzer:
         "no_warnings": True,
         "skip_download": True,
         "extract_flat": "in_playlist",
+        # Do not inherit HTTP(S)_PROXY: a remote proxy could resolve destination
+        # hostnames outside the guarded socket path.
+        "proxy": "",
     }
 
     def analyze(self, url: str) -> AnalysisResult:
         try:
-            with YoutubeDL(dict(self._OPTIONS)) as ydl:
+            with _guard_transport_dns(), _SafeYoutubeDL(dict(self._OPTIONS)) as ydl:
                 info = ydl.extract_info(url, download=False)
             if not isinstance(info, Mapping):
                 raise InternalAnalysisError("yt-dlp returned invalid metadata")
@@ -139,6 +199,8 @@ class YtDlpAnalyzer:
                 raise UnsupportedURLError("unsupported URL") from exc
             raise InaccessibleMediaError("media is inaccessible") from exc
         except AnalysisError:
+            raise
+        except URLSecurityError:
             raise
         except Exception as exc:
             logger.exception("Unexpected yt-dlp analysis failure")

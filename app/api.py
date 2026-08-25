@@ -65,6 +65,18 @@ async def analyze_url(
 
     try:
         return await run_in_threadpool(analyzer.analyze, safe_url)
+    except BlockedDestinationError as exc:
+        raise _public_error(
+            status.HTTP_403_FORBIDDEN,
+            "blocked_destination",
+            "O destino informado não é permitido.",
+        ) from exc
+    except DestinationResolutionError as exc:
+        raise _public_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "unresolvable_destination",
+            "Não foi possível resolver o destino informado.",
+        ) from exc
     except UnsupportedURLError as exc:
         raise _public_error(
             status.HTTP_422_UNPROCESSABLE_CONTENT,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import socket
 from unittest.mock import Mock
 
 import pytest
@@ -69,12 +70,13 @@ def test_wrapper_uses_fixed_safe_options_and_never_downloads(
     ydl.__exit__ = Mock(return_value=False)
     factory = Mock(return_value=ydl)
     ydl.extract_info.return_value = {"title": "Clip"}
-    monkeypatch.setattr(analyzer_module, "YoutubeDL", factory)
+    monkeypatch.setattr(analyzer_module, "_SafeYoutubeDL", factory)
 
     assert YtDlpAnalyzer().analyze("https://public.example/video")["type"] == "video"
     options = factory.call_args.args[0]
     assert options["skip_download"] is True
     assert options["extract_flat"] == "in_playlist"
+    assert options["proxy"] == ""
     ydl.extract_info.assert_called_once_with("https://public.example/video", download=False)
 
 
@@ -93,7 +95,7 @@ def test_wrapper_converts_yt_dlp_errors(
     ydl.__enter__ = Mock(return_value=ydl)
     ydl.__exit__ = Mock(return_value=False)
     ydl.extract_info.side_effect = error
-    monkeypatch.setattr(analyzer_module, "YoutubeDL", Mock(return_value=ydl))
+    monkeypatch.setattr(analyzer_module, "_SafeYoutubeDL", Mock(return_value=ydl))
     with pytest.raises(expected):
         YtDlpAnalyzer().analyze("https://public.example/video")
 
@@ -177,3 +179,101 @@ def test_missing_url_is_rejected_without_analysis(client: TestClient, fake_analy
     response = client.post("/api/analyze", json={})
     assert response.status_code == 422
     fake_analyzer.analyze.assert_not_called()
+
+
+def _address(ip: str) -> list[tuple[int, int, int, str, tuple[str, int]]]:
+    return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, 443))]
+
+
+def test_transport_blocks_private_redirect_before_followup_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolutions = iter([_address("93.184.216.34"), _address("127.0.0.1")])
+    original_resolver = Mock(side_effect=lambda *args: next(resolutions))
+    monkeypatch.setattr(analyzer_module.socket, "getaddrinfo", original_resolver)
+    reached_after_redirect = Mock()
+
+    ydl = Mock()
+    ydl.__enter__ = Mock(return_value=ydl)
+    ydl.__exit__ = Mock(return_value=False)
+
+    def extract_info(url: str, *, download: bool) -> dict[str, str]:
+        socket.getaddrinfo("public.example", 443)
+        socket.getaddrinfo("redirect.example", 443)
+        reached_after_redirect()
+        return {"title": "must not be returned"}
+
+    ydl.extract_info.side_effect = extract_info
+    monkeypatch.setattr(analyzer_module, "_SafeYoutubeDL", Mock(return_value=ydl))
+
+    with pytest.raises(BlockedDestinationError):
+        YtDlpAnalyzer().analyze("https://public.example/video")
+    assert original_resolver.call_count == 2
+    reached_after_redirect.assert_not_called()
+
+
+def test_api_blocks_dns_rebinding_between_validation_and_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    application = FastAPI()
+    application.include_router(router)
+    transport_client = TestClient(application)
+    monkeypatch.setattr(api_module, "validate_public_url", lambda url: url)
+    monkeypatch.setattr(
+        analyzer_module.socket,
+        "getaddrinfo",
+        Mock(return_value=_address("10.0.0.7")),
+    )
+
+    ydl = Mock()
+    ydl.__enter__ = Mock(return_value=ydl)
+    ydl.__exit__ = Mock(return_value=False)
+    ydl.extract_info.side_effect = lambda url, download: socket.getaddrinfo(
+        "public-at-validation.example", 443
+    )
+    monkeypatch.setattr(analyzer_module, "_SafeYoutubeDL", Mock(return_value=ydl))
+
+    response = transport_client.post(
+        "/api/analyze", json={"url": "https://public-at-validation.example/video"}
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "blocked_destination"
+
+
+def test_transport_restores_getaddrinfo_after_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    original_resolver = Mock(return_value=_address("93.184.216.34"))
+    monkeypatch.setattr(analyzer_module.socket, "getaddrinfo", original_resolver)
+    ydl = Mock()
+    ydl.__enter__ = Mock(return_value=ydl)
+    ydl.__exit__ = Mock(return_value=False)
+    ydl.extract_info.side_effect = RuntimeError("failure")
+    monkeypatch.setattr(analyzer_module, "_SafeYoutubeDL", Mock(return_value=ydl))
+
+    with pytest.raises(InternalAnalysisError):
+        YtDlpAnalyzer().analyze("https://public.example/video")
+    assert analyzer_module.socket.getaddrinfo is original_resolver
+
+
+def test_safe_youtube_dl_selects_only_urllib_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_build_request_director(
+        instance: object, handlers: list[type[object]], preferences: object = None
+    ) -> str:
+        captured["handlers"] = handlers
+        captured["preferences"] = preferences
+        return "director"
+
+    monkeypatch.setattr(
+        analyzer_module.YoutubeDL,
+        "build_request_director",
+        fake_build_request_director,
+    )
+    urllib_handler = type("UrllibHandler", (), {"RH_KEY": "Urllib"})
+    curl_handler = type("CurlHandler", (), {"RH_KEY": "CurlCFFI"})
+    safe_ydl = object.__new__(analyzer_module._SafeYoutubeDL)
+
+    result = safe_ydl.build_request_director([curl_handler, urllib_handler], ["preference"])
+
+    assert result == "director"
+    assert captured == {"handlers": [urllib_handler], "preferences": ["preference"]}
