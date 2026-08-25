@@ -2,23 +2,43 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from threading import Event, Thread
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api import router as api_router
+from app.cleanup import CleanupService, recover_after_restart
 from app.config import Settings
 from app.database import Database
 from app.downloader import DownloadPipeline
 from app.jobs import JobRepository
+from app.storage import JobStorage
 from app.worker import SequentialWorker
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _INDEX_PATH = _STATIC_DIR / "index.html"
+logger = logging.getLogger(__name__)
+
+
+def _run_cleanup_forever(
+    cleanup: CleanupService,
+    stop_event: Event,
+    interval: float,
+) -> None:
+    """Run cleanup periodically, isolating each pass from later passes."""
+
+    while not stop_event.wait(interval):
+        try:
+            cleanup.run_once()
+        except Exception:
+            logger.exception("Periodic cleanup pass failed")
 
 
 def create_app() -> FastAPI:
@@ -30,35 +50,62 @@ def create_app() -> FastAPI:
         settings.ensure_data_dir()
         database = Database(settings.database_path)
         database.initialize()
-        repository = JobRepository(database)
+        repository = JobRepository(
+            database,
+            ready_ttl=timedelta(minutes=settings.job_ttl_minutes),
+        )
+        storage = JobStorage(settings.data_dir)
+        recovery_report = recover_after_restart(repository, storage)
+        cleanup = CleanupService(repository, storage)
+        try:
+            initial_cleanup_report = cleanup.run_once()
+        except Exception:
+            logger.exception("Initial cleanup pass failed")
+            initial_cleanup_report = None
         pipeline = DownloadPipeline(
             repository,
-            settings.data_dir,
+            storage=storage,
             ffmpeg_location=settings.ffmpeg_location,
         )
         worker = SequentialWorker(repository, pipeline)
         application.state.settings = settings
         application.state.database = database
         application.state.repository = repository
+        application.state.storage = storage
         application.state.pipeline = pipeline
         application.state.worker = worker
+        application.state.cleanup = cleanup
+        application.state.recovery_report = recovery_report
+        application.state.initial_cleanup_report = initial_cleanup_report
         application.title = settings.app_name
-        stop_event = Event()
+        worker_stop_event = Event()
+        cleanup_stop_event = Event()
         worker_thread: Thread | None = None
+        cleanup_thread = Thread(
+            target=_run_cleanup_forever,
+            args=(cleanup, cleanup_stop_event, settings.cleanup_interval),
+            name="vwd-cleanup-worker",
+            daemon=False,
+        )
+        cleanup_thread.start()
         if settings.worker_enabled:
             worker_thread = Thread(
                 target=worker.run_forever,
-                args=(stop_event, settings.worker_poll_interval),
+                args=(worker_stop_event, settings.worker_poll_interval),
                 name="vwd-sequential-worker",
                 daemon=False,
             )
             worker_thread.start()
-        application.state.worker_stop_event = stop_event
+        application.state.worker_stop_event = worker_stop_event
         application.state.worker_thread = worker_thread
+        application.state.cleanup_stop_event = cleanup_stop_event
+        application.state.cleanup_thread = cleanup_thread
         try:
             yield
         finally:
-            stop_event.set()
+            worker_stop_event.set()
+            cleanup_stop_event.set()
+            cleanup_thread.join()
             if worker_thread is not None:
                 # A running yt-dlp call is allowed to finish; the worker observes
                 # the event before reserving another job, then this join completes.
@@ -69,6 +116,7 @@ def create_app() -> FastAPI:
         debug=False,
         lifespan=lifespan,
     )
+    application.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     application.include_router(api_router)
 
     @application.get("/health", tags=["system"])
