@@ -27,3 +27,27 @@ Entries are appended after each durable checkpoint and review verdict.
 - Review round 1 of artifact `227896a`: 89.15/100, `REJECTED`, 1 critical SSRF gap (validated DNS decision not enforced by yt-dlp transport; redirects/rebinding not revalidated); state `rejected`; 5 agent activations used.
 - Correction checkpoint `44434a8` for round 2: guarded and pinned getaddrinfo records on every transport connection, redirect revalidation, urllib-only yt-dlp transport, inherited proxy disabled, deterministic rebinding/redirect tests; 81 tests plus Ruff, format, Mypy, and compileall passed; state `integrated`; 5 activations used (owner follow-ups do not add activations).
 - Review round 2 of artifact `44434a8`: 97.10/100, `AAA`, 0 critical failures, `ACCEPTED`; all criteria at least 96; state `AAA`; 5 activations used.
+
+## Package TASK-009 through TASK-019
+
+- Why: turn safe URL analysis into a sequential, persistent video/audio processing flow with observable status.
+- What: metadata/options, safe internal selectors, job API, atomic FIFO reservation, one worker, real yt-dlp pipelines, progress hooks, and status API. HTTP file delivery and the next UI/storage package remain out of scope.
+- How: independently owned slices, deterministic network/download fakes, full integration gates, durable checkpoints, and an independent AAA review.
+- Environment note: yt-dlp 2026.08.19 is installed; ffmpeg and ffprobe are not available on this host, so real conversion smoke validation cannot be claimed.
+- Budget: at most 12 microtasks, 14 activations, and 3 review rounds.
+- AAA rubric: Correctness 25, Completeness 20, Verification 20, Integrated coherence 15, Utility 10, Finish 10.
+
+### Ownership allowlist
+
+| ID | Owner | Allowed paths |
+|---|---|---|
+| N1 | metadata/format specialist | `app/analyzer.py`, `app/media.py`, `tests/test_analysis.py`, `tests/test_media.py` |
+| N2 | persistence/queue specialist | `app/database.py`, `app/jobs.py`, `tests/test_jobs.py`, `tests/test_queue.py` |
+| N3 | pipeline/worker specialist | `app/downloader.py`, `app/worker.py`, `tests/test_downloader.py`, `tests/test_worker.py` |
+| N4 | jobs API specialist | `app/api.py`, `tests/test_job_api.py` |
+| N5 | integration specialist | `app/config.py`, `app/main.py`, `README.md`, `tests/test_app_core.py` |
+| N6 | independent AAA reviewer | read-only |
+
+### Package rounds
+
+Entries are appended after each durable checkpoint and verdict.
