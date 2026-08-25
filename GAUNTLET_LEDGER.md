@@ -24,3 +24,4 @@ Entries are appended after each durable checkpoint and review verdict.
 
 - Partial checkpoint `296b782` (M1-M3): 13 owned files; 66 targeted tests passed; Ruff check and format check passed; compileall passed; state `partial`; 3 agent activations used.
 - Integrated checkpoint `227896a` (M2 correction + M4): 69 full-suite tests passed; Ruff check and format check passed; Mypy passed for 9 source files; compileall passed; live Uvicorn startup plus HTTP 200 for `/health` and `/` passed on port 54321; state `integrated`; 4 agent activations used.
+- Review round 1 of artifact `227896a`: 89.15/100, `REJECTED`, 1 critical SSRF gap (validated DNS decision not enforced by yt-dlp transport; redirects/rebinding not revalidated); state `rejected`; 5 agent activations used.
