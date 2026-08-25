@@ -52,6 +52,8 @@ Entries are appended after each durable checkpoint and review verdict.
 
 Entries are appended after each durable checkpoint and verdict.
 
+- Wave 1 checkpoint `995895b` (P1 + P3): isolated UUID storage, safe filenames, playlist summary migration, configurable TTL, cleanup/restart primitives, and responsive vanilla frontend with polling/refresh recovery; 202 tests plus Ruff, format, Mypy, compileall, and JavaScript syntax checks passed; state `partial`; 2 package activations used.
+
 - Wave 1 checkpoint `b567cf7` (N1-N2): normalized IDs/options, controlled video/audio selectors, reusable guarded yt-dlp context, nullable-progress migration, and atomic FIFO reservation; 109 tests plus Ruff, format, Mypy, and compileall passed; state `partial`; 2 activations used.
 - Wave 2 checkpoint `36238c4` (N3-N4): isolated real video/audio pipelines, progress/postprocessor hooks, sequential resilient worker, strict job creation, and path-free status API; 153 tests plus Ruff, format, Mypy, and compileall passed; state `partial`; 4 activations used.
 - Integrated checkpoint `103e5b1` (N5): configured one-thread lifespan worker with clean shutdown, repository/pipeline wiring, and operational documentation; 163 tests plus Ruff, format, Mypy, and compileall passed; live Uvicorn health/home, real-DNS job creation, and queued status smoke passed; ffmpeg/ffprobe real-media smoke unavailable on host; state `integrated`; 5 activations used.
