@@ -9,11 +9,14 @@ from fastapi.testclient import TestClient
 
 import app.api
 import app.main
+import app.sites
+from app.capacity import DiskSpaceGuard
 from app.cleanup import CleanupService
 from app.config import Settings
 from app.downloader import DownloadPipeline
 from app.jobs import JobRepository, JobStatus
 from app.main import _run_cleanup_forever, create_app
+from app.rate_limit import InMemoryRateLimiter
 from app.storage import JobStorage
 from app.worker import SequentialWorker
 
@@ -125,6 +128,27 @@ def test_static_assets_are_served(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     assert "text/css" in stylesheet.headers["content-type"]
 
 
+def test_composed_application_exposes_supported_sites_route(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    configure_app(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        app.sites,
+        "supported_sites_catalog",
+        lambda: app.sites.SupportedSitesResponse(
+            yt_dlp_version="test",
+            warning="Support varies.",
+            sites=[],
+        ),
+    )
+
+    with TestClient(create_app()) as client:
+        response = client.get("/api/sites")
+
+    assert response.status_code == 200
+    assert response.json()["yt_dlp_version"] == "test"
+
+
 def test_lifespan_exposes_services_without_starting_disabled_worker(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -135,6 +159,9 @@ def test_lifespan_exposes_services_without_starting_disabled_worker(
         assert isinstance(application.state.repository, JobRepository)
         assert isinstance(application.state.pipeline, DownloadPipeline)
         assert isinstance(application.state.worker, SequentialWorker)
+        assert isinstance(application.state.disk_guard, DiskSpaceGuard)
+        assert application.state.worker.disk_guard is application.state.disk_guard
+        assert isinstance(application.state.rate_limiter, InMemoryRateLimiter)
         assert isinstance(application.state.storage, JobStorage)
         assert isinstance(application.state.cleanup, CleanupService)
         assert application.state.worker_thread is None
@@ -155,9 +182,16 @@ def test_enabled_worker_starts_once_and_stops_cleanly(
     calls: list[tuple[Event, float]] = []
 
     class FakeWorker:
-        def __init__(self, repository: JobRepository, pipeline: DownloadPipeline) -> None:
+        def __init__(
+            self,
+            repository: JobRepository,
+            pipeline: DownloadPipeline,
+            *,
+            disk_guard: DiskSpaceGuard,
+        ) -> None:
             self.repository = repository
             self.pipeline = pipeline
+            self.disk_guard = disk_guard
 
         def run_forever(self, stop_event: Event, poll_interval: float) -> None:
             calls.append((stop_event, poll_interval))

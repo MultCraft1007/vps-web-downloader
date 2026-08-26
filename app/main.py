@@ -14,11 +14,14 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import router as api_router
+from app.capacity import DiskSpaceGuard
 from app.cleanup import CleanupService, recover_after_restart
 from app.config import Settings
 from app.database import Database
 from app.downloader import DownloadPipeline
 from app.jobs import JobRepository
+from app.rate_limit import InMemoryRateLimiter
+from app.sites import router as sites_router
 from app.storage import JobStorage
 from app.worker import SequentialWorker
 
@@ -67,13 +70,20 @@ def create_app() -> FastAPI:
             storage=storage,
             ffmpeg_location=settings.ffmpeg_location,
         )
-        worker = SequentialWorker(repository, pipeline)
+        disk_guard = DiskSpaceGuard.from_gigabytes(
+            settings.data_dir,
+            settings.min_free_disk_gb,
+        )
+        worker = SequentialWorker(repository, pipeline, disk_guard=disk_guard)
+        rate_limiter = InMemoryRateLimiter()
         application.state.settings = settings
         application.state.database = database
         application.state.repository = repository
         application.state.storage = storage
         application.state.pipeline = pipeline
         application.state.worker = worker
+        application.state.disk_guard = disk_guard
+        application.state.rate_limiter = rate_limiter
         application.state.cleanup = cleanup
         application.state.recovery_report = recovery_report
         application.state.initial_cleanup_report = initial_cleanup_report
@@ -118,6 +128,7 @@ def create_app() -> FastAPI:
     )
     application.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     application.include_router(api_router)
+    application.include_router(sites_router)
 
     @application.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
