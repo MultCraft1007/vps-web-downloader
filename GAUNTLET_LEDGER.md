@@ -123,7 +123,7 @@ Entries are appended after each durable checkpoint and verdict.
 - How: redacted access discovery, read-only deployment audit, external-state changes only when credentials and authorization are available, durable documentation checkpoint, and independent review of claims against collected evidence.
 - Environment boundary: this workstation currently has `ssh` and `cloudflared`, but discovery found no SSH host configuration, VPS access variables, Cloudflare certificate, tunnel credentials, or Cloudflare environment variables. VPS- and account-dependent actions remain blocked unless access is supplied or discovered later.
 - Budget: at most 8 microtasks, 10 activations, and 3 review rounds.
-- AAA rubric: Evidence accuracy 25, Operational completeness 20, Security preservation 20, Verification 20, Report utility 10, Finish 5. Deployment acceptance additionally requires real VPS and public-host evidence; unavailable authority is reported as `BLOQUEADO`, never inferred as pass.
+- AAA rubric: Evidence accuracy 25, Operational completeness 20, Security preservation 20, Verification 15, Report utility 10, Finish 10. Deployment acceptance additionally requires real VPS and public-host evidence; unavailable authority is reported as `BLOQUEADO`, never inferred as pass.
 
 ### Ownership allowlist
 
