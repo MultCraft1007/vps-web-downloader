@@ -115,3 +115,25 @@ Entries are appended after each durable checkpoint and verdict.
 - Round 1 correction checkpoint `5a578c1` (Q1 substitute): bounded cause/context classification with cycle protection, nested analysis mapping, persisted public error codes, and sanitization tests; 286 tests plus Ruff, format, Mypy, and diff checks passed; state `integrated`; 6 package activations used. The substitute was required because the original owner hit a platform usage limit mid-correction.
 - Round 1 reintegration checkpoint `badacfa` (Q4): real DownloadPipeline-to-worker-to-status tests prove authentication, unsupported, unavailable, transfer, and ffmpeg categories remain distinct and sanitized through persistence; 291 tests plus Ruff, format, Mypy, compileall, JavaScript syntax, and diff checks passed; state `integrated`; activations unchanged.
 - Review round 2 of artifact `3ed1d8b`: 97.6/100, `AAA`, 0 critical failures, `ACCEPTED`; every criterion scored at least 96 and the reviewer independently confirmed 291 tests and the integrated causal error taxonomy; state `AAA`; 6 package activations used.
+
+## Operational VPS Deployment Package
+
+- Why: prove the already implemented MVP in its real Linux VPS environment without reimplementing or weakening the core.
+- What: repository/deployment audit, runtime preflight, systemd installation and persistence, Named Cloudflare Tunnel, public E2E, operational guards, final environment test gates, and an evidence-backed deployment report.
+- How: redacted access discovery, read-only deployment audit, external-state changes only when credentials and authorization are available, durable documentation checkpoint, and independent review of claims against collected evidence.
+- Environment boundary: this workstation currently has `ssh` and `cloudflared`, but discovery found no SSH host configuration, VPS access variables, Cloudflare certificate, tunnel credentials, or Cloudflare environment variables. VPS- and account-dependent actions remain blocked unless access is supplied or discovered later.
+- Budget: at most 8 microtasks, 10 activations, and 3 review rounds.
+- AAA rubric: Evidence accuracy 25, Operational completeness 20, Security preservation 20, Verification 20, Report utility 10, Finish 5. Deployment acceptance additionally requires real VPS and public-host evidence; unavailable authority is reported as `BLOQUEADO`, never inferred as pass.
+
+### Ownership allowlist
+
+| ID | Owner | Allowed paths |
+|---|---|---|
+| D1 | deployment audit specialist | read-only |
+| D2 | access and operational evidence specialist | read-only |
+| D3 | report integrator | `VPS_DEPLOYMENT_REPORT.md`, `GAUNTLET_LEDGER.md` |
+| D4 | independent operational reviewer | read-only |
+
+### Package rounds
+
+Entries are appended after each durable checkpoint and verdict.
