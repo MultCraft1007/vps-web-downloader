@@ -85,3 +85,25 @@ Entries are appended after each durable checkpoint and verdict.
 ### Package rounds
 
 Entries are appended after each durable checkpoint and verdict.
+
+## Package TASK-036 through TASK-047
+
+- Why: harden the public, unauthenticated MVP against abuse and capacity failures, expose current yt-dlp compatibility, and make Linux VPS operation reproducible without weakening the existing safety boundaries.
+- What: configurable queue capacity, per-client analyze/job rate limits, free-disk guard, sanitized error taxonomy, supported-sites UI, responsive/accessibility polish, security and pipeline regressions, Linux runtime preflight, systemd and Cloudflare Tunnel configuration, and final E2E evidence. Creating Cloudflare credentials, changing DNS, installing a service on a real VPS, and claiming a public deployment remain outside the authority/environment of this run.
+- How: three non-overlapping implementation slices, one integration/E2E slice, deterministic tests, documented environment-only validation gaps, durable Git checkpoints, and an independent AAA gate over a committed artifact.
+- Budget: at most 12 microtasks, 14 activations, and 3 review rounds.
+- AAA rubric: Correctness 25, Completeness 20, Verification 20, Integrated coherence 15, Utility 10, Finish 10. AAA requires total >=95, every criterion >=90, zero critical failures, and every locally applicable required test passing.
+
+### Ownership allowlist
+
+| ID | Owner | Allowed paths |
+|---|---|---|
+| Q1 | capacity/security specialist | `app/config.py`, `app/database.py`, `app/jobs.py`, `app/api.py`, `app/worker.py`, `app/capacity.py`, `app/rate_limit.py`, `app/errors.py`, `tests/test_capacity.py`, `tests/test_rate_limit.py`, `tests/test_errors.py`, `tests/test_job_api.py`, `tests/test_jobs.py`, `tests/test_worker.py` |
+| Q2 | compatibility/frontend specialist | `app/sites.py`, `app/static/index.html`, `app/static/styles.css`, `app/static/app.js`, `tests/test_sites.py`, `tests/test_frontend.py` |
+| Q3 | runtime/deployment specialist | `deploy/systemd/vps-web-downloader.service`, `deploy/systemd/vps-web-downloader.env.example`, `deploy/cloudflare/config.yml.example`, `scripts/preflight.py`, `tests/test_runtime.py`, `README.md` |
+| Q4 | integration/E2E specialist | `app/main.py`, `tests/test_app_core.py`, `tests/test_security_regression.py`, `tests/test_pipeline_e2e.py` |
+| Q5 | independent AAA reviewer | read-only |
+
+### Package rounds
+
+Entries are appended after each durable checkpoint and verdict.
