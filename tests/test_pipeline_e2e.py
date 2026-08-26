@@ -13,6 +13,7 @@ from yt_dlp.utils import DownloadError
 
 import app.api
 import app.downloader as downloader_module
+from app.errors import ErrorCode, public_error
 from app.jobs import JobStatus, utc_now
 from app.main import create_app
 
@@ -67,6 +68,64 @@ def install_media_fake(
 
     monkeypatch.setattr(downloader_module, "safe_youtube_dl", fake_safe)
     return captured
+
+
+@pytest.mark.parametrize(
+    ("technical_detail", "expected_code"),
+    [
+        ("Sign in with cookies token=private", ErrorCode.AUTHENTICATION_REQUIRED),
+        ("Unsupported URL: https://private.example/item", ErrorCode.UNSUPPORTED_CONTENT),
+        ("Video unavailable at C:/private/source", ErrorCode.UNAVAILABLE_CONTENT),
+        ("TLS transfer failed with secret bearer token", ErrorCode.DOWNLOAD_FAILED),
+        ("ffmpeg merge failed at C:/private/input.webm", ErrorCode.PROCESSING_FAILED),
+    ],
+)
+def test_real_pipeline_worker_and_status_classify_nested_ytdlp_failures_safely(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    technical_detail: str,
+    expected_code: ErrorCode,
+) -> None:
+    configure_app(monkeypatch, tmp_path)
+
+    class FailingYDL:
+        def extract_info(self, _url: str, *, download: bool) -> None:
+            assert download is True
+            raise DownloadError(technical_detail)
+
+    @contextmanager
+    def failing_safe(_options: dict[str, Any]) -> Iterator[FailingYDL]:
+        yield FailingYDL()
+
+    monkeypatch.setattr(downloader_module, "safe_youtube_dl", failing_safe)
+
+    with TestClient(create_app()) as client:
+        created = client.post(
+            "/api/jobs",
+            json={
+                "url": "https://public.example/failing-media",
+                "media_type": "video",
+                "quality": "best",
+            },
+        )
+        assert created.status_code == 201
+        job_id = created.json()["job_id"]
+
+        assert client.app.state.worker.run_once() is True
+        persisted = client.app.state.repository.get(job_id)
+        response = client.get(f"/api/jobs/{job_id}")
+
+    expected = public_error(expected_code)
+    assert persisted is not None
+    assert persisted.status is JobStatus.ERROR
+    assert persisted.error == expected.code.value
+    assert persisted.message == expected.message
+    assert response.status_code == 200
+    assert response.json()["status"] == "error"
+    assert response.json()["error_code"] == expected.code.value
+    assert response.json()["message"] == expected.message
+    assert technical_detail not in response.text
+    assert "Traceback" not in response.text
 
 
 @pytest.mark.parametrize(
