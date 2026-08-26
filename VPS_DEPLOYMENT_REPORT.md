@@ -40,8 +40,10 @@ A presença dessas ferramentas na estação local não é evidência de instala�
 
 * Branch auditado: `gauntlet/vps-deployment`.
 * Commit antes da auditoria operacional: `f01315c906cfdacc26634e86d58c6f31f3fcd930`.
+* Commit que criou a primeira versão deste relatório: `a453c96`.
+* Snapshot submetido à revisão operacional independente (rodada 1): `f4807bf`.
 * Commit de código após deployment: não aplicável — o deployment não foi executado e não houve
-  mudança no core.
+  mudança no core. Os commits acima alteram somente documentação/ledger.
 * Modificações requeridas: somente documentação operacional e ledger Gauntlet.
 * Baseline técnico observado: Python 3.11+, instalação por `pyproject.toml`, `systemd + venv`,
   dados em `/var/lib/vps-web-downloader`, aplicação em `/opt/vps-web-downloader` e origem
@@ -134,7 +136,7 @@ Comandos executados nesta auditoria:
 | `python -m pytest -q` | Pass — 291 testes; 1 aviso de depreciação externo do Starlette/TestClient |
 | `python -m pytest tests/test_runtime.py -q` | Pass — 4 testes |
 | `python -m ruff check .` | Pass — `All checks passed!` |
-| `python -m ruff format --check .` | Pass — 45 arquivos formatados |
+| `python -m ruff format --check .` | Pass — 46 arquivos formatados na reexecução independente do snapshot `f4807bf` |
 | `python -m mypy` | Pass — 19 arquivos-fonte, sem issues |
 | `python -m compileall -q app tests scripts` | Pass |
 | `node --check app/static/app.js` | Pass |

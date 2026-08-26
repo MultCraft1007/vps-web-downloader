@@ -137,3 +137,14 @@ Entries are appended after each durable checkpoint and verdict.
 ### Package rounds
 
 Entries are appended after each durable checkpoint and verdict.
+
+- Integrated documentation checkpoint `a453c96`: redacted access discovery, local preflight and
+  full test-gate evidence were materialized in `VPS_DEPLOYMENT_REPORT.md`; no core code or external
+  infrastructure changed; state `integrated`; 3 package activations used.
+- Rubric correction snapshot `f4807bf`: fixed the operational review weights before the gate;
+  state `integrated`; activations unchanged.
+- Review round 1 of artifact `f4807bf`: 82.9/100, `A`, 1 critical external operational block,
+  `REJECTED / BLOQUEADO`. The report was judged accurate, safe, and useful, but the required VPS,
+  systemd, reboot, Named Tunnel, and public E2E evidence cannot exist without SSH/Cloudflare access
+  and authorization. Three local traceability corrections were requested; state `blocked`;
+  4 package activations used.
