@@ -1,0 +1,8 @@
+# Named Tunnel example. Replace placeholders locally; never commit the credentials JSON.
+tunnel: <TUNNEL-UUID>
+credentials-file: /etc/cloudflared/<TUNNEL-UUID>.json
+
+ingress:
+  - hostname: downloader.example.com
+    service: http://127.0.0.1:8000
+  - service: http_status:404

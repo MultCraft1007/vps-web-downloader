@@ -107,3 +107,5 @@ Entries are appended after each durable checkpoint and verdict.
 ### Package rounds
 
 Entries are appended after each durable checkpoint and verdict.
+
+- Wave 1 pending checkpoint (Q1-Q3): atomic queue capacity, trusted-peer rate limiting, free-disk guard, safe error taxonomy, extractor-derived supported-sites UI, responsive/accessibility polish, Linux preflight, systemd unit, and Cloudflare Tunnel examples; 245 tests plus Ruff, format, Mypy, compileall, and JavaScript syntax checks passed; state `partial`; 3 package activations used. Linux service/reboot and public tunnel remain environment-only validation items.

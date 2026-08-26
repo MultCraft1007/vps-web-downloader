@@ -19,7 +19,7 @@
       <div class="system-state"><span class="pulse"></span> Motor disponível</div>
     </header>
 
-    <main class="shell">
+    <main id="main-content" class="shell">
       <section class="hero" aria-labelledby="page-title">
         <p class="eyebrow">PAINEL DE TRANSFERÊNCIA · 01</p>
         <h1 id="page-title">Da web para<br><em>o seu arquivo.</em></h1>
@@ -73,6 +73,25 @@
             <button id="dismiss-job" class="button ghost" type="button" hidden>Concluir</button>
           </div>
         </section>
+      </section>
+
+      <section class="compatibility" aria-labelledby="compatibility-title">
+        <div class="compatibility-heading">
+          <p class="eyebrow">COMPATIBILIDADE</p>
+          <h2 id="compatibility-title">Sites reconhecidos</h2>
+        </div>
+        <details id="supported-sites">
+          <summary>Consultar lista da instalação atual <span aria-hidden="true">+</span></summary>
+          <div class="sites-panel">
+            <p id="sites-warning" class="sites-warning">O suporte depende da versão instalada do yt-dlp e pode variar conforme o site e o conteúdo.</p>
+            <p id="sites-status" class="muted" role="status">Abra esta seção para carregar a lista.</p>
+            <label class="sites-filter" for="sites-search">
+              <span>Filtrar sites</span>
+              <input id="sites-search" type="search" placeholder="Ex.: YouTube" autocomplete="off" disabled>
+            </label>
+            <ul id="sites-list" class="sites-list" aria-label="Sites reconhecidos pelo yt-dlp"></ul>
+          </div>
+        </details>
       </section>
     </main>
     <footer><span>PROCESSAMENTO LOCAL NA VPS</span><span>SEM HISTÓRICO PERMANENTE</span></footer>

@@ -1,0 +1,29 @@
+[Unit]
+Description=VPS Web Downloader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vps-web-downloader
+Group=vps-web-downloader
+WorkingDirectory=/opt/vps-web-downloader
+EnvironmentFile=/etc/vps-web-downloader.env
+StateDirectory=vps-web-downloader
+UMask=0077
+ExecStartPre=/opt/vps-web-downloader/.venv/bin/python scripts/preflight.py
+ExecStart=/opt/vps-web-downloader/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vps-web-downloader
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/vps-web-downloader
+
+[Install]
+WantedBy=multi-user.target

@@ -70,8 +70,8 @@ def test_worker_failure_is_sanitized_and_next_job_continues(repository: JobRepos
     failed = repository.get(first.id)
     assert failed is not None
     assert failed.status is JobStatus.ERROR
-    assert failed.message == "Falha no processamento"
-    assert failed.error == "media processing failed"
+    assert failed.message == "Falha no processamento."
+    assert failed.error == "processing_failed"
     assert "secret" not in failed.error
 
     assert worker.run_once() is True

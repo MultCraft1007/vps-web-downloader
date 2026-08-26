@@ -1,7 +1,7 @@
 "use strict";
 
 (() => {
-  const API = { analyze: "/api/analyze", jobs: "/api/jobs" };
+  const API = { analyze: "/api/analyze", jobs: "/api/jobs", sites: "/api/sites" };
   const STORAGE_KEY = "vwd.currentJobId";
   const POLL_INTERVAL_MS = 1500;
   const MAX_TRANSIENT_POLL_ERRORS = 3;
@@ -16,11 +16,14 @@
     resultKicker: byId("result-kicker"), resultTitle: byId("result-title"), resultMeta: byId("result-meta"), newAnalysis: byId("new-analysis"),
     jobPanel: byId("job-panel"), jobShortId: byId("job-short-id"), jobTitle: byId("job-title"), jobMessage: byId("job-message"), progressBar: byId("progress-bar"),
     jobSummary: byId("job-summary"), jobExpiry: byId("job-expiry"), downloadLink: byId("download-link"), dismissJob: byId("dismiss-job"),
+    sitesDetails: byId("supported-sites"), sitesWarning: byId("sites-warning"), sitesStatus: byId("sites-status"), sitesSearch: byId("sites-search"), sitesList: byId("sites-list"),
   };
   let analyzedUrl = "";
   let pollTimer = null;
   let pollGeneration = 0;
   let transientPollErrors = 0;
+  let supportedSites = [];
+  let sitesLoaded = false;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -55,6 +58,7 @@
     ui.workspace.hidden = false; ui.loading.hidden = !active; ui.result.hidden = true; ui.jobPanel.hidden = true;
     ui.analyzeButton.disabled = active; ui.url.disabled = active;
     ui.analyzeButton.querySelector(".button-label").textContent = active ? "Analisando…" : "Analisar";
+    ui.form.setAttribute("aria-busy", String(active));
   }
 
   function durationLabel(seconds) {
@@ -74,17 +78,16 @@
 
   function makeConfigControls(videoOptions, onSubmit, submitLabel) {
     const wrap = el("div", "media-controls"), title = el("p", "control-title", "Configurar saída"), tabs = el("div", "choice-tabs");
-    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("role", "group"); tabs.setAttribute("aria-label", "Tipo de saída");
     const videoTab = el("button", "", "Vídeo"), audioTab = el("button", "", "Áudio"), field = el("div", "field"), label = el("label", "", "Qualidade de vídeo"), select = document.createElement("select"), submit = el("button", "button primary", submitLabel);
     const selectId = `option-${Math.random().toString(36).slice(2)}`;
     select.id = selectId; label.htmlFor = selectId; videoTab.type = audioTab.type = submit.type = "button";
-    videoTab.setAttribute("role", "tab"); audioTab.setAttribute("role", "tab");
     let mediaType = "video";
     const qualities = Array.isArray(videoOptions) && videoOptions.length ? videoOptions.filter((value) => Object.hasOwn(VIDEO_LABELS, value)) : ["best"];
     function choose(type) {
       mediaType = type;
       const video = type === "video";
-      videoTab.setAttribute("aria-selected", String(video)); audioTab.setAttribute("aria-selected", String(!video));
+      videoTab.setAttribute("aria-pressed", String(video)); audioTab.setAttribute("aria-pressed", String(!video));
       label.textContent = video ? "Qualidade de vídeo" : "Formato de áudio";
       setOptions(select, video ? qualities : Object.keys(AUDIO_LABELS), video ? VIDEO_LABELS : AUDIO_LABELS);
     }
@@ -130,11 +133,25 @@
 
   function openItemDialog(item, index) {
     const backdrop = el("div", "dialog-backdrop"), dialog = el("section", "dialog"), close = el("button", "button ghost", "Cancelar");
+    const previousFocus = document.activeElement;
     backdrop.setAttribute("role", "presentation"); dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true"); dialog.setAttribute("aria-labelledby", "item-dialog-title");
     const title = el("h2", "", item.title || "Item da playlist"); title.id = "item-dialog-title"; close.type = "button";
-    const controls = makeConfigControls(item.video_options, async (choice) => { backdrop.remove(); await createJob(item.url, choice); }, "Baixar este item");
-    close.addEventListener("click", () => backdrop.remove()); backdrop.addEventListener("click", (event) => { if (event.target === backdrop) backdrop.remove(); });
-    document.addEventListener("keydown", function esc(event) { if (event.key === "Escape") { backdrop.remove(); document.removeEventListener("keydown", esc); } });
+    const controls = makeConfigControls(item.video_options, async (choice) => { closeDialog(); await createJob(item.url, choice); }, "Baixar este item");
+    function closeDialog() {
+      document.removeEventListener("keydown", handleDialogKeydown); backdrop.remove();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    }
+    function handleDialogKeydown(event) {
+      if (event.key === "Escape") { event.preventDefault(); closeDialog(); return; }
+      if (event.key !== "Tab") return;
+      const focusable = [...dialog.querySelectorAll("button:not([disabled]), select:not([disabled]), input:not([disabled]), a[href]")];
+      if (!focusable.length) return;
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+    close.addEventListener("click", closeDialog); backdrop.addEventListener("click", (event) => { if (event.target === backdrop) closeDialog(); });
+    document.addEventListener("keydown", handleDialogKeydown);
     dialog.append(el("p", "eyebrow", `ITEM ${String(index + 1).padStart(2, "0")}`), title, controls, close); backdrop.append(dialog); document.body.append(backdrop); close.focus();
   }
 
@@ -225,6 +242,37 @@
   }
 
   function resetWorkspace() { stopPolling(); ui.workspace.hidden = true; ui.loading.hidden = true; ui.result.hidden = true; ui.jobPanel.hidden = true; }
+
+  function renderSupportedSites() {
+    const query = ui.sitesSearch.value.trim().toLocaleLowerCase("pt-BR");
+    const visible = query
+      ? supportedSites.filter((site) => `${site.name} ${site.extractor}`.toLocaleLowerCase("pt-BR").includes(query))
+      : supportedSites;
+    ui.sitesList.replaceChildren();
+    visible.forEach((site) => {
+      const item = el("li"), name = el("b", "", site.name), extractor = el("small", "", `Extractor: ${site.extractor}`);
+      item.append(name, extractor); ui.sitesList.append(item);
+    });
+    if (!visible.length) ui.sitesList.append(el("li", "empty-site", query ? "Nenhum site corresponde ao filtro." : "Nenhum extractor público foi listado."));
+    ui.sitesStatus.textContent = `${visible.length} de ${supportedSites.length} integrações exibidas.`;
+  }
+
+  async function loadSupportedSites() {
+    if (sitesLoaded) return;
+    sitesLoaded = true; ui.sitesStatus.textContent = "Carregando integrações da instalação atual…";
+    try {
+      const catalog = await requestJson(API.sites);
+      supportedSites = Array.isArray(catalog.sites)
+        ? catalog.sites.filter((site) => site && typeof site.name === "string" && typeof site.extractor === "string")
+        : [];
+      if (typeof catalog.warning === "string") ui.sitesWarning.textContent = catalog.warning;
+      ui.sitesSearch.disabled = false; renderSupportedSites();
+    } catch (_) {
+      sitesLoaded = false;
+      ui.sitesStatus.textContent = "Não foi possível carregar a lista agora. Feche e abra esta seção para tentar novamente.";
+    }
+  }
+
   function restoreJob() {
     let jobId = null;
     try { jobId = localStorage.getItem(STORAGE_KEY); } catch (_) { return; }
@@ -235,5 +283,7 @@
   ui.form.addEventListener("submit", analyze);
   ui.newAnalysis.addEventListener("click", () => { resetWorkspace(); ui.url.focus(); });
   ui.dismissJob.addEventListener("click", () => { localStorage.removeItem(STORAGE_KEY); resetWorkspace(); ui.url.focus(); });
+  ui.sitesDetails.addEventListener("toggle", () => { if (ui.sitesDetails.open) loadSupportedSites(); });
+  ui.sitesSearch.addEventListener("input", renderSupportedSites);
   restoreJob();
 })();

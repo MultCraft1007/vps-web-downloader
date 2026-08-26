@@ -39,6 +39,7 @@ def test_frontend_covers_analysis_jobs_polling_and_recovery_contracts() -> None:
     assert 'new Set(["ready", "error", "expired"])' in source
     assert "download_available === true" in source
     assert "encodeURIComponent(jobId)}/download" in source
+    assert 'sites: "/api/sites"' in source
 
 
 def test_frontend_consumes_playlist_status_contract_without_legacy_names() -> None:
@@ -66,9 +67,27 @@ def test_frontend_only_offers_public_domain_choices() -> None:
 def test_frontend_has_accessibility_and_responsive_baseline() -> None:
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
 
     assert 'lang="pt-BR"' in html
     assert 'aria-live="polite"' in html
     assert 'role="progressbar"' in html
+    assert 'for="sites-search"' in html
+    assert 'aria-label="Sites reconhecidos pelo yt-dlp"' in html
+    assert 'role", "group"' in source
+    assert "aria-pressed" in source
+    assert 'document.removeEventListener("keydown", handleDialogKeydown)' in source
+    assert "previousFocus.focus()" in source
     assert "@media (max-width: 580px)" in css
     assert "@media (prefers-reduced-motion: reduce)" in css
+
+
+def test_frontend_supported_sites_are_loaded_and_rendered_safely() -> None:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="supported-sites"' in html
+    assert "O suporte depende da versão instalada do yt-dlp" in html
+    assert "loadSupportedSites" in source
+    assert "ui.sitesList.replaceChildren()" in source
+    assert "item.append(name, extractor)" in source

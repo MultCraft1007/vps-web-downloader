@@ -8,6 +8,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
+from app.capacity import QueueCapacityError
 from app.database import Database
 
 
@@ -109,18 +110,49 @@ class JobRepository:
             created_at=utc_now(),
         )
         with self.database.connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO download_jobs (
-                    id, source_url, media_type, quality, audio_format, is_playlist,
-                    status, progress, message, result_path, result_name, error,
-                    created_at, started_at, finished_at, expires_at,
-                    playlist_total, playlist_completed, playlist_failed,
-                    playlist_failure_summary
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                self._to_values(job),
+            self._insert(connection, job)
+        return job
+
+    def create_with_capacity(
+        self,
+        source_url: str,
+        *,
+        max_pending: int,
+        media_type: str | None = None,
+        quality: str | None = None,
+        audio_format: str | None = None,
+        is_playlist: bool = False,
+    ) -> DownloadJob:
+        """Atomically enforce global pending capacity and insert a queued job."""
+
+        if max_pending <= 0:
+            raise ValueError("max_pending must be positive")
+        job = DownloadJob(
+            id=str(uuid4()),
+            source_url=source_url,
+            media_type=media_type,
+            quality=quality,
+            audio_format=audio_format,
+            is_playlist=is_playlist,
+            created_at=utc_now(),
+        )
+        pending = tuple(
+            status.value
+            for status in (
+                JobStatus.QUEUED,
+                JobStatus.PREPARING,
+                JobStatus.DOWNLOADING,
+                JobStatus.PROCESSING,
             )
+        )
+        with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            count = connection.execute(
+                "SELECT COUNT(*) FROM download_jobs WHERE status IN (?, ?, ?, ?)", pending
+            ).fetchone()[0]
+            if int(count) >= max_pending:
+                raise QueueCapacityError("configured pending-job capacity was reached")
+            self._insert(connection, job)
         return job
 
     def get(self, job_id: str) -> DownloadJob | None:
@@ -337,6 +369,20 @@ class JobRepository:
             job.playlist_completed,
             job.playlist_failed,
             job.playlist_failure_summary,
+        )
+
+    def _insert(self, connection: Any, job: DownloadJob) -> None:
+        connection.execute(
+            """
+            INSERT INTO download_jobs (
+                id, source_url, media_type, quality, audio_format, is_playlist,
+                status, progress, message, result_path, result_name, error,
+                created_at, started_at, finished_at, expires_at,
+                playlist_total, playlist_completed, playlist_failed,
+                playlist_failure_summary
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            self._to_values(job),
         )
 
     @staticmethod

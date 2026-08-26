@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 import app.api as api_module
 from app.api import get_repository, router
+from app.config import Settings
 from app.database import Database
 from app.jobs import DownloadJob, JobRepository, JobStatus
 from app.security import BlockedDestinationError
@@ -188,6 +189,30 @@ def test_url_is_revalidated_before_create(
     validator.assert_called_once_with("http://localhost/video")
 
 
+def test_full_queue_rejects_without_persisting_extra_job(
+    client: TestClient, repository: JobRepository, tmp_path: Path
+) -> None:
+    client.app.state.settings = Settings(
+        data_dir=tmp_path,
+        database_path=tmp_path / "jobs.sqlite3",
+        max_queue_size=2,
+    )
+    for index in range(2):
+        repository.create(f"https://public.example/{index}", media_type="video", quality="best")
+
+    response = client.post(
+        "/api/jobs",
+        json={"url": "https://public.example/new", "media_type": "video", "quality": "best"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == {
+        "code": "queue_full",
+        "message": "Servidor ocupado. Tente novamente mais tarde.",
+    }
+    assert len(repository.list_all()) == 2
+
+
 def _job_in_status(
     repository: JobRepository,
     status: JobStatus,
@@ -295,6 +320,7 @@ def test_error_status_is_sanitized(
         "progress": None,
         "message": "Falha no processamento.",
         "download_available": False,
+        "error_code": "processing_failed",
     }
     assert secret not in response.text
     assert "technical subprocess output" not in response.text

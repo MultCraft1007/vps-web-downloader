@@ -33,6 +33,32 @@ def _parse_positive_float(name: str, default: float) -> float:
     return value
 
 
+def _parse_non_negative_float(name: str, default: float) -> float:
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    try:
+        value = float(raw_value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a non-negative number") from exc
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a non-negative number")
+    return value
+
+
+def _parse_positive_int(name: str, default: int) -> int:
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Runtime settings loaded from environment variables.
@@ -48,6 +74,12 @@ class Settings:
     ffmpeg_location: Path | None = None
     job_ttl_minutes: float = 60.0
     cleanup_interval: float = 60.0
+    max_queue_size: int = 10
+    analyze_rate_limit_per_minute: int = 10
+    job_rate_limit_per_minute: int = 5
+    min_free_disk_gb: float = 1.0
+    trust_proxy_headers: bool = False
+    trusted_proxy_hosts: tuple[str, ...] = ("127.0.0.1", "::1")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -56,6 +88,11 @@ class Settings:
         if not configured_database.is_absolute():
             configured_database = data_dir / configured_database
         configured_ffmpeg = os.getenv("VWD_FFMPEG_LOCATION")
+        trusted_proxy_hosts = tuple(
+            host.strip()
+            for host in os.getenv("VWD_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1").split(",")
+            if host.strip()
+        )
         ffmpeg_location = (
             Path(configured_ffmpeg).expanduser().resolve()
             if configured_ffmpeg and configured_ffmpeg.strip()
@@ -70,6 +107,14 @@ class Settings:
             ffmpeg_location=ffmpeg_location,
             job_ttl_minutes=_parse_positive_float("VWD_JOB_TTL_MINUTES", 60.0),
             cleanup_interval=_parse_positive_float("VWD_CLEANUP_INTERVAL_SECONDS", 60.0),
+            max_queue_size=_parse_positive_int("VWD_MAX_QUEUE_SIZE", 10),
+            analyze_rate_limit_per_minute=_parse_positive_int(
+                "VWD_ANALYZE_RATE_LIMIT_PER_MINUTE", 10
+            ),
+            job_rate_limit_per_minute=_parse_positive_int("VWD_JOB_RATE_LIMIT_PER_MINUTE", 5),
+            min_free_disk_gb=_parse_non_negative_float("VWD_MIN_FREE_DISK_GB", 1.0),
+            trust_proxy_headers=_parse_bool("VWD_TRUST_PROXY_HEADERS", False),
+            trusted_proxy_hosts=trusted_proxy_hosts,
         )
 
     def ensure_data_dir(self) -> None:

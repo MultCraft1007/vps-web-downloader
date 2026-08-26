@@ -17,9 +17,13 @@ from app.analyzer import (
     UnsupportedURLError,
     YtDlpAnalyzer,
 )
+from app.capacity import QueueCapacityError
+from app.config import Settings
+from app.errors import ErrorCode, public_error
 from app.filenames import sanitize_filename
 from app.jobs import DownloadJob, JobRepository, JobStatus, utc_now
 from app.media import parse_audio_format, parse_video_quality
+from app.rate_limit import InMemoryRateLimiter, client_identifier
 from app.security import (
     BlockedDestinationError,
     DestinationResolutionError,
@@ -92,6 +96,44 @@ def _public_error(status_code: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"code": code, "message": message})
 
 
+def _settings(request: Request) -> Settings | None:
+    settings = getattr(request.app.state, "settings", None)
+    return settings if isinstance(settings, Settings) else None
+
+
+def _enforce_rate_limit(request: Request, bucket: Literal["analyze", "jobs"]) -> None:
+    settings = _settings(request)
+    limiter = getattr(request.app.state, "rate_limiter", None)
+    if not isinstance(limiter, InMemoryRateLimiter):
+        limiter = InMemoryRateLimiter()
+        request.app.state.rate_limiter = limiter
+    if settings is None:
+        limit = 10 if bucket == "analyze" else 5
+        trust_proxy_headers = False
+        trusted_proxy_hosts: tuple[str, ...] = ("127.0.0.1", "::1")
+    else:
+        limit = (
+            settings.analyze_rate_limit_per_minute
+            if bucket == "analyze"
+            else settings.job_rate_limit_per_minute
+        )
+        trust_proxy_headers = settings.trust_proxy_headers
+        trusted_proxy_hosts = settings.trusted_proxy_hosts
+    client_id = client_identifier(
+        request,
+        trust_proxy_headers=trust_proxy_headers,
+        trusted_proxy_hosts=trusted_proxy_hosts,
+    )
+    decision = limiter.check(bucket, client_id, limit=limit)
+    if not decision.allowed:
+        error = public_error(ErrorCode.RATE_LIMITED)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"code": error.code.value, "message": error.message},
+            headers={"Retry-After": str(decision.retry_after)},
+        )
+
+
 def _validate_url(url: str) -> str:
     try:
         return validate_public_url(url)
@@ -118,8 +160,10 @@ def _validate_url(url: str) -> str:
 @router.post("/analyze", response_model=None)
 async def analyze_url(
     payload: AnalyzeRequest,
+    request: Request,
     analyzer: Annotated[YtDlpAnalyzer, Depends(get_analyzer)],
 ) -> AnalysisResult:
+    _enforce_rate_limit(request, "analyze")
     safe_url = await run_in_threadpool(_validate_url, payload.url)
 
     try:
@@ -197,18 +241,29 @@ def _validate_job_choices(payload: CreateJobRequest) -> tuple[str | None, str | 
 )
 async def create_job(
     payload: CreateJobRequest,
+    request: Request,
     repository: Annotated[JobRepository, Depends(get_repository)],
 ) -> CreateJobResponse:
+    _enforce_rate_limit(request, "jobs")
     quality, audio_format = _validate_job_choices(payload)
     safe_url = await run_in_threadpool(_validate_url, payload.url)
-    job = await run_in_threadpool(
-        repository.create,
-        safe_url,
-        media_type=payload.media_type,
-        quality=quality,
-        audio_format=audio_format,
-        is_playlist=payload.is_playlist,
-    )
+    settings = _settings(request)
+    max_queue_size = settings.max_queue_size if settings is not None else 10
+    try:
+        job = await run_in_threadpool(
+            repository.create_with_capacity,
+            safe_url,
+            max_pending=max_queue_size,
+            media_type=payload.media_type,
+            quality=quality,
+            audio_format=audio_format,
+            is_playlist=payload.is_playlist,
+        )
+    except QueueCapacityError as exc:
+        error = public_error(ErrorCode.QUEUE_FULL)
+        raise _public_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, error.code.value, error.message
+        ) from exc
     return CreateJobResponse(job_id=job.id, status="queued")
 
 
@@ -224,6 +279,15 @@ def _download_available(job: DownloadJob, storage: JobStorage) -> bool:
         and not _is_expired(job)
         and storage.result(job.id, job.result_path) is not None
     )
+
+
+def _safe_job_error(job: DownloadJob) -> tuple[str, str]:
+    try:
+        code = ErrorCode(job.error) if job.error is not None else ErrorCode.PROCESSING_FAILED
+    except (TypeError, ValueError):
+        code = ErrorCode.PROCESSING_FAILED
+    error = public_error(code)
+    return error.code.value, error.message
 
 
 @router.get(
@@ -244,7 +308,7 @@ async def get_job_status(
             "Job não encontrado.",
         )
 
-    message = "Falha no processamento." if job.status is JobStatus.ERROR else job.message
+    message = job.message
     response: dict[str, object] = {
         "job_id": job.id,
         "status": job.status,
@@ -252,6 +316,10 @@ async def get_job_status(
         "message": message,
         "download_available": _download_available(job, storage),
     }
+    if job.status is JobStatus.ERROR:
+        error_code, error_message = _safe_job_error(job)
+        response["error_code"] = error_code
+        response["message"] = error_message
     if job.expires_at is not None:
         response["expires_at"] = job.expires_at.isoformat()
     if job.is_playlist:
