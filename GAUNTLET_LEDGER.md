@@ -148,3 +148,10 @@ Entries are appended after each durable checkpoint and verdict.
   systemd, reboot, Named Tunnel, and public E2E evidence cannot exist without SSH/Cloudflare access
   and authorization. Three local traceability corrections were requested; state `blocked`;
   4 package activations used.
+- Traceability correction checkpoint `75ce33e`: recorded exact report/review snapshots, corrected
+  the independently observed formatter count, and placed round 1 under the operational package;
+  state `integrated`; activations unchanged.
+- Review round 2 of artifact `75ce33e`: 84.3/100, `A`, 1 critical external operational block,
+  `REJECTED / BLOQUEADO`. All local report corrections were resolved and no further local changes
+  were requested. Deployment acceptance remains blocked exclusively on real VPS, systemd/reboot,
+  Named Tunnel, and public E2E evidence; state `blocked`; 4 package activations used.
