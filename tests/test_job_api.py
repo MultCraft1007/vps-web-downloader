@@ -6,11 +6,19 @@ from unittest.mock import Mock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from yt_dlp.utils import DownloadError
 
 import app.api as api_module
-from app.api import get_repository, router
+from app.analyzer import (
+    AnalysisError,
+    InaccessibleMediaError,
+    InternalAnalysisError,
+    UnsupportedURLError,
+)
+from app.api import get_analyzer, get_repository, router
 from app.config import Settings
 from app.database import Database
+from app.errors import ErrorCode, public_error
 from app.jobs import DownloadJob, JobRepository, JobStatus
 from app.security import BlockedDestinationError
 from app.storage import JobStorage
@@ -325,6 +333,94 @@ def test_error_status_is_sanitized(
     assert secret not in response.text
     assert "technical subprocess output" not in response.text
     assert "error" not in response.json()
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        ErrorCode.AUTHENTICATION_REQUIRED,
+        ErrorCode.UNSUPPORTED_CONTENT,
+        ErrorCode.UNAVAILABLE_CONTENT,
+        ErrorCode.DOWNLOAD_FAILED,
+        ErrorCode.PROCESSING_FAILED,
+        ErrorCode.INSUFFICIENT_DISK,
+    ],
+)
+def test_status_endpoint_exposes_only_persisted_public_error_category(
+    client: TestClient,
+    repository: JobRepository,
+    error_code: ErrorCode,
+) -> None:
+    job = _job_in_status(
+        repository,
+        JobStatus.ERROR,
+        message="Traceback: C:/secret/token.txt",
+        error=error_code.value,
+        progress=None,
+    )
+
+    response = client.get(f"/api/jobs/{job.id}")
+
+    assert response.status_code == 200
+    assert response.json()["error_code"] == error_code.value
+    assert response.json()["message"] == public_error(error_code).message
+    assert "secret" not in response.text
+    assert "Traceback" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "detail", "status_code", "expected"),
+    [
+        (
+            InaccessibleMediaError,
+            "Login required with cookies from C:/secret.txt",
+            403,
+            ErrorCode.AUTHENTICATION_REQUIRED,
+        ),
+        (
+            UnsupportedURLError,
+            "Unsupported URL: https://secret.invalid/item",
+            422,
+            ErrorCode.UNSUPPORTED_CONTENT,
+        ),
+        (
+            InaccessibleMediaError,
+            "This video is unavailable: private extractor detail",
+            502,
+            ErrorCode.UNAVAILABLE_CONTENT,
+        ),
+        (
+            InternalAnalysisError,
+            "Unexpected extractor crash with token=secret",
+            500,
+            ErrorCode.INTERNAL_ERROR,
+        ),
+    ],
+)
+def test_analysis_api_classifies_nested_failure_without_leaking_detail(
+    client: TestClient,
+    wrapper: type[AnalysisError],
+    detail: str,
+    status_code: int,
+    expected: ErrorCode,
+) -> None:
+    class NestedFailureAnalyzer:
+        def analyze(self, _url: str) -> None:
+            try:
+                raise DownloadError(detail)
+            except DownloadError as exc:
+                raise wrapper("public domain wrapper") from exc
+
+    client.app.dependency_overrides[get_analyzer] = lambda: NestedFailureAnalyzer()
+
+    response = client.post("/api/analyze", json={"url": "https://public.example/private"})
+
+    assert response.status_code == status_code
+    assert response.json()["detail"] == {
+        "code": expected.value,
+        "message": public_error(expected).message,
+    }
+    assert "secret" not in response.text
 
 
 def test_missing_job_returns_sanitized_not_found(client: TestClient) -> None:

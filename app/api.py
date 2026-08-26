@@ -19,7 +19,7 @@ from app.analyzer import (
 )
 from app.capacity import QueueCapacityError
 from app.config import Settings
-from app.errors import ErrorCode, public_error
+from app.errors import ErrorCode, classify_exception, has_nested_exception, public_error
 from app.filenames import sanitize_filename
 from app.jobs import DownloadJob, JobRepository, JobStatus, utc_now
 from app.media import parse_audio_format, parse_video_quality
@@ -157,6 +157,19 @@ def _validate_url(url: str) -> str:
         ) from exc
 
 
+def _classified_analysis_error(exc: Exception, default: ErrorCode) -> HTTPException:
+    error = classify_exception(exc, default=default)
+    status_codes = {
+        ErrorCode.AUTHENTICATION_REQUIRED: status.HTTP_403_FORBIDDEN,
+        ErrorCode.UNSUPPORTED_CONTENT: status.HTTP_422_UNPROCESSABLE_CONTENT,
+        ErrorCode.UNAVAILABLE_CONTENT: status.HTTP_502_BAD_GATEWAY,
+        ErrorCode.DOWNLOAD_FAILED: status.HTTP_502_BAD_GATEWAY,
+        ErrorCode.PROCESSING_FAILED: status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ErrorCode.INTERNAL_ERROR: status.HTTP_500_INTERNAL_SERVER_ERROR,
+    }
+    return _public_error(status_codes[error.code], error.code.value, error.message)
+
+
 @router.post("/analyze", response_model=None)
 async def analyze_url(
     payload: AnalyzeRequest,
@@ -181,18 +194,24 @@ async def analyze_url(
             "Não foi possível resolver o destino informado.",
         ) from exc
     except UnsupportedURLError as exc:
+        if has_nested_exception(exc):
+            raise _classified_analysis_error(exc, ErrorCode.UNSUPPORTED_CONTENT) from exc
         raise _public_error(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "unsupported_url",
             "A URL não é suportada.",
         ) from exc
     except InaccessibleMediaError as exc:
+        if has_nested_exception(exc):
+            raise _classified_analysis_error(exc, ErrorCode.UNAVAILABLE_CONTENT) from exc
         raise _public_error(
             status.HTTP_502_BAD_GATEWAY,
             "inaccessible_media",
             "Não foi possível acessar o conteúdo.",
         ) from exc
     except InternalAnalysisError as exc:
+        if has_nested_exception(exc):
+            raise _classified_analysis_error(exc, ErrorCode.INTERNAL_ERROR) from exc
         raise _public_error(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "analysis_error",

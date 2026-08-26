@@ -6,10 +6,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from yt_dlp.utils import DownloadError
 
 import app.downloader as downloader_module
 from app.database import Database
-from app.downloader import DownloadPipeline
+from app.downloader import DownloadPipeline, DownloadPipelineError
+from app.errors import ErrorCode, public_error
 from app.jobs import DownloadJob, JobRepository, JobStatus
 from app.worker import SequentialWorker
 
@@ -77,6 +79,40 @@ def test_worker_failure_is_sanitized_and_next_job_continues(repository: JobRepos
     assert worker.run_once() is True
     assert order == [second.id]
     assert repository.get(second.id).status is JobStatus.READY  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ("Login required; pass cookies", ErrorCode.AUTHENTICATION_REQUIRED),
+        ("Unsupported URL", ErrorCode.UNSUPPORTED_CONTENT),
+        ("This content is unavailable", ErrorCode.UNAVAILABLE_CONTENT),
+        ("HTTP Error 503", ErrorCode.DOWNLOAD_FAILED),
+    ],
+)
+def test_worker_persists_category_from_wrapped_ytdlp_failure(
+    repository: JobRepository,
+    detail: str,
+    expected: ErrorCode,
+) -> None:
+    job = repository.create("https://example.com/wrapped", media_type="video", quality="best")
+
+    class WrappedFailurePipeline:
+        def process(self, _job: DownloadJob) -> DownloadJob:
+            try:
+                raise DownloadError(detail)
+            except DownloadError as exc:
+                raise DownloadPipelineError("media processing failed") from exc
+
+    worker = SequentialWorker(repository, WrappedFailurePipeline())
+
+    assert worker.run_once() is True
+    failed = repository.get(job.id)
+    assert failed is not None
+    assert failed.status is JobStatus.ERROR
+    assert failed.error == expected.value
+    assert failed.message == public_error(expected).message
+    assert detail not in failed.message
 
 
 def test_run_forever_waits_when_empty(repository: JobRepository) -> None:
