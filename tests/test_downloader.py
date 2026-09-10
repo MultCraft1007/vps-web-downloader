@@ -48,12 +48,14 @@ class FakeYDL:
         fail: bool = False,
         progress: dict[str, Any] | None = None,
         postprocess: bool = True,
+        title: str | None = None,
     ) -> None:
         self.options = options
         self.extension = extension
         self.fail = fail
         self.progress = progress
         self.postprocess = postprocess
+        self.title = title
 
     def extract_info(self, url: str, *, download: bool) -> dict[str, str]:
         assert url == "https://example.com/media"
@@ -66,7 +68,10 @@ class FakeYDL:
             self.options["postprocessor_hooks"][0]({"status": "started"})
         output = Path(str(self.options["outtmpl"]).replace("%(ext)s", self.extension))
         output.write_bytes(b"result")
-        return {"id": "one"}
+        result = {"id": "one"}
+        if self.title is not None:
+            result["title"] = self.title
+        return result
 
 
 def install_fake(
@@ -76,6 +81,7 @@ def install_fake(
     fail: bool = False,
     progress: dict[str, Any] | None = None,
     postprocess: bool = True,
+    title: str | None = None,
 ) -> list[dict[str, Any]]:
     captured: list[dict[str, Any]] = []
 
@@ -88,6 +94,7 @@ def install_fake(
             fail=fail,
             progress=progress,
             postprocess=postprocess,
+            title=title,
         )
 
     monkeypatch.setattr(downloader_module, "safe_youtube_dl", fake_safe)
@@ -155,6 +162,32 @@ def test_audio_best_does_not_force_conversion(
     assert captured[0]["format"] == "bestaudio/best"
     assert "postprocessors" not in captured[0]
     assert result.result_name == "media.webm"
+
+
+def test_individual_download_uses_sanitized_extracted_title_as_result_name(
+    tmp_path: Path,
+    repository: JobRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake(monkeypatch, title="../Meu: Vídeo?\r\n")
+    job = reserved_job(repository)
+
+    result = DownloadPipeline(repository, tmp_path).process(job)
+
+    assert result.result_name == "Meu_ Vídeo.mp4"
+
+
+def test_individual_download_does_not_duplicate_title_extension(
+    tmp_path: Path,
+    repository: JobRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake(monkeypatch, title="Meu Vídeo.MP4")
+    job = reserved_job(repository)
+
+    result = DownloadPipeline(repository, tmp_path).process(job)
+
+    assert result.result_name == "Meu Vídeo.MP4"
 
 
 def test_ffmpeg_location_is_backend_controlled(

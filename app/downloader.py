@@ -95,12 +95,12 @@ class DownloadPipeline:
 
     def _process_one(self, job: DownloadJob, url: str, job_dir: Path) -> DownloadJob:
         self.repository.transition(job.id, JobStatus.DOWNLOADING, message="Baixando")
-        result = self._download_item(job, url, job_dir)
+        result, title = self._download_item(job, url, job_dir)
         self._ensure_processing(job.id)
         self.repository.update(
             job.id,
             result_path=str(result),
-            result_name=sanitize_filename(result.name),
+            result_name=self._result_name(result, title),
             progress=100.0,
         )
         return self.repository.transition(job.id, JobStatus.READY, message="Pronto")
@@ -141,7 +141,7 @@ class DownloadPipeline:
                 safe_url = validate_public_url(item_url)
                 item_dir = self.storage.resolve(job.id, f"items/{index:05d}")
                 item_dir.mkdir()
-                result = self._download_item(
+                result, downloaded_title = self._download_item(
                     job,
                     safe_url,
                     item_dir,
@@ -153,7 +153,12 @@ class DownloadPipeline:
                     ),
                 )
                 item_title = entry.get("title")
-                completed.append((result, item_title if isinstance(item_title, str) else None))
+                completed.append(
+                    (
+                        result,
+                        item_title if isinstance(item_title, str) else downloaded_title,
+                    )
+                )
             except Exception:
                 failed += 1
                 logger.warning("Playlist item %s failed for job %s", index, job.id)
@@ -223,7 +228,7 @@ class DownloadPipeline:
         *,
         progress_hook: Any | None = None,
         postprocessor_hook: Any | None = None,
-    ) -> Path:
+    ) -> tuple[Path, str | None]:
         options = self._options(
             job,
             directory,
@@ -231,8 +236,19 @@ class DownloadPipeline:
             postprocessor_hook=postprocessor_hook,
         )
         with safe_youtube_dl(options) as ydl:
-            ydl.extract_info(url, download=True)
-        return self._find_result(directory, job)
+            info = ydl.extract_info(url, download=True)
+        title = info.get("title") if isinstance(info, Mapping) else None
+        return self._find_result(directory, job), title if isinstance(title, str) else None
+
+    @staticmethod
+    def _result_name(result: Path, title: str | None) -> str:
+        """Build a safe public filename from extracted media metadata."""
+
+        safe_title = sanitize_filename(title, fallback="media")
+        suffix = result.suffix
+        if suffix and Path(safe_title).suffix.casefold() != suffix.casefold():
+            safe_title = f"{safe_title}{suffix}"
+        return sanitize_filename(safe_title, fallback=f"media{suffix}")
 
     def _options(
         self,
